@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.1](https://github.com/afonsojramos/magic-mapper-webos/compare/v1.2.0...v1.2.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* load the UI on older webOS and explain missing Python 3 ([#11](https://github.com/afonsojramos/magic-mapper-webos/issues/11)) ([37c9332](https://github.com/afonsojramos/magic-mapper-webos/commit/37c93327f5e39c0132aef1d595ac15496a5af7c2))
+
 ## [1.2.0](https://github.com/afonsojramos/magic-mapper-webos/compare/v1.1.3...v1.2.0) (2026-11-23)
 
 
