@@ -731,6 +731,67 @@ class LauncherScriptTests(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["code"], "missing_python3")
         self.assertIn("/opt/bin/python3", payload["error"])
+        self.assertIn(f"{root / 'missing1'}: not found", payload["error"])
+        self.assertIn(f"{root / 'missing-helper'}: not found", payload["error"])
+
+    def test_reports_why_each_python_was_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            python2 = self.make_executable(root / "python2", "#!/bin/sh\nprintf 'Python 2.7'\nexit 1\n")
+            helper = self.make_executable(
+                root / "webos-entware-root",
+                "#!/bin/sh\necho \"chroot: can't execute \\\"/opt/bin/python3\\\": No such file\" >&2\n"
+                "echo 'second line is dropped' >&2\nexit 127\n",
+            )
+            env = dict(
+                os.environ,
+                MAGIC_MAPPER_PYTHON_PATHS=str(python2),
+                MAGIC_MAPPER_ENTWARE_ROOT=str(helper),
+                MAGIC_MAPPER_SKIP_PATH="1",
+            )
+            proc = subprocess.run(
+                ["/bin/sh", self.LAUNCHER, "status"],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+        payload = json.loads(proc.stdout.strip())
+        self.assertEqual(payload["code"], "missing_python3")
+        self.assertIn(f"{python2}: exit 1 (Python 2.7)", payload["error"])
+        self.assertIn(
+            'run /opt/bin/python3: exit 127 (chroot: can\'t execute "/opt/bin/python3": No such file)',
+            payload["error"],
+        )
+        self.assertNotIn("second line", payload["error"])
+
+    def test_entware_root_helper_runs_without_webos_preloads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            helper = self.make_executable(
+                root / "webos-entware-root",
+                "#!/bin/sh\n"
+                "if [ -n \"${LD_PRELOAD:-}${LD_LIBRARY_PATH:-}\" ]; then echo 'preload leaked' >&2; exit 1; fi\n"
+                f"if [ \"$1\" = \"run\" ]; then shift 2; exec \"{sys.executable}\" \"$@\"; fi\nexit 1\n",
+            )
+            env = dict(
+                os.environ,
+                LD_PRELOAD="/usr/lib/libwebos-preload.so",
+                LD_LIBRARY_PATH="/usr/lib/webos",
+                MAGIC_MAPPER_PYTHON_PATHS=str(root / "missing"),
+                MAGIC_MAPPER_ENTWARE_ROOT=str(helper),
+                MAGIC_MAPPER_SKIP_PATH="1",
+            )
+            proc = subprocess.run(
+                ["/bin/sh", self.LAUNCHER, "discovery-result", "clean-env"],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        payload = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(payload["requestId"], "clean-env")
 
 
 if __name__ == "__main__":

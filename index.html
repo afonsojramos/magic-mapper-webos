@@ -4,6 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Magic Mapper</title>
+    <!-- The bundle injects the app stylesheet, so this keeps the page dark before it runs and
+         behind the boot error screen when it fails to load. -->
+    <style>
+      html,
+      body,
+      #root {
+        height: 100%;
+        margin: 0;
+        background: #0b0e0d;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>
@@ -55,13 +66,27 @@
         }
 
         window.magicMapperFatal = showBootError;
-        window.addEventListener("error", function (event) {
-          showBootError(
-            (event && event.error && event.error.message) ||
-              (event && event.message) ||
-              "Unexpected startup error",
-          );
-        });
+        // Capture phase also sees resource load failures, which do not bubble to window. A bundle
+        // that fails to load would otherwise leave a blank screen with no message.
+        window.addEventListener(
+          "error",
+          function (event) {
+            var target = event && event.target;
+            if (target && target !== window && target.tagName) {
+              // Images and other assets can fail without breaking startup; only scripts are fatal.
+              if (target.tagName === "SCRIPT") {
+                showBootError("Could not load " + (target.getAttribute("src") || "the app script"));
+              }
+              return;
+            }
+            showBootError(
+              (event && event.error && event.error.message) ||
+                (event && event.message) ||
+                "Unexpected startup error",
+            );
+          },
+          true,
+        );
         window.addEventListener("unhandledrejection", function (event) {
           var reason = event && event.reason;
           showBootError(
