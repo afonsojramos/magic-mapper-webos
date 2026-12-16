@@ -1,0 +1,1027 @@
+use crate::bridge::{Reply, Request};
+use magic_mapper_core::{BUTTONS, Config, catalog, code};
+use serde_json::{Value, json};
+
+pub fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+pub fn list(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+pub fn label(button: &str) -> String {
+    match button {
+        "..." => "More actions",
+        "...alt" => "More actions (IR)",
+        "ch_down" => "Channel down",
+        "ch_up" => "Channel up",
+        "channels_alt" => "Channels (IR)",
+        "disney" => "Disney+",
+        "fastforward" => "Fast-forward",
+        "google" => "Google Assistant",
+        "lg_channels" => "LG Channels",
+        "prime" => "Prime Video",
+        "rakuten" => "Rakuten TV",
+        "search_alt" => "Search (IR)",
+        "vol_down" => "Volume down",
+        "vol_up" => "Volume up",
+        "ok" => "OK",
+        "tv" => "TV",
+        "sap" => "SAP",
+        _ => {
+            return button
+                .split('_')
+                .map(|word| {
+                    let mut chars = word.chars();
+                    chars
+                        .next()
+                        .map(|ch| ch.to_uppercase().collect::<String>() + chars.as_str())
+                        .unwrap_or_default()
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+    }
+    .into()
+}
+fn action(id: &str) -> &'static Value {
+    list(&catalog()["actions"])
+        .iter()
+        .find(|a| a["id"] == id)
+        .unwrap_or(&Value::Null)
+}
+pub fn describe(mapping: &Value) -> String {
+    if mapping == "disabled" {
+        return "Disabled, default action blocked".into();
+    }
+    if let Some(items) = mapping.as_array() {
+        if items.len() == 1 {
+            return describe(&items[0]);
+        }
+        return format!("{} custom actions", items.len());
+    }
+    let v = &mapping["inputs"];
+    let result = match text(&mapping["function"]) {
+        "launch_app" => format!(
+            "Opens {}",
+            v["app_title"]
+                .as_str()
+                .unwrap_or_else(|| text(&v["app_id"]))
+        ),
+        "press_button" => format!("Acts like {}", label(text(&v["button"]))),
+        "set_oled_backlight" => format!("Set OLED light to {}", v["backlight"]),
+        "increase_oled_light" | "reduce_oled_light" => format!(
+            "{} by {}",
+            text(&action(text(&mapping["function"]))["title"]),
+            v["increment"].as_i64().unwrap_or(10)
+        ),
+        "set_energy_mode" => format!("Energy saving · {}", label(text(&v["mode"]))),
+        "set_dynamic_tone_mapping" => format!("Dynamic Tone Mapping · {}", text(&v["value"])),
+        "send_ir_command" => format!("IR · {}", text(&v["keycode"])),
+        "curl" => format!("Webhook · {}", v["method"].as_str().unwrap_or("GET")),
+        "send_tcp_command" => format!("TCP · {}:{}", text(&v["ip"]), v["port"]),
+        "send_cec_button" => format!("HDMI-CEC key {}", v["code"]),
+        id => text(&action(id)["title"]).to_owned(),
+    };
+    match mapping["appId"].as_str() {
+        Some("!") => format!("{result} (fallback)"),
+        Some(app) => format!("{result} in {app}"),
+        None => result,
+    }
+}
+
+#[derive(Clone)]
+pub enum Op {
+    Request(Request),
+    Settings,
+    Pointer,
+    Uninstall,
+    Edit(String),
+    ListButtons(bool),
+    Pick(&'static str, bool),
+    Restore,
+    ConfirmReplacement,
+    Categories,
+    Category(String),
+    Choose(String),
+    App(Value),
+    Field(&'static Value),
+    Save,
+    Back,
+    Close,
+    Info,
+}
+pub struct Row {
+    pub title: String,
+    pub detail: String,
+    pub op: Op,
+}
+impl Row {
+    fn new(title: impl Into<String>, detail: impl Into<String>, op: Op) -> Self {
+        Self {
+            title: title.into(),
+            detail: detail.into(),
+            op,
+        }
+    }
+}
+pub const PANEL_ROWS: usize = 7;
+pub const HOME_ROWS: usize = 6;
+
+// Pointer hover must never move a visible row out from under the pointer.
+fn scroll_start(current: usize, focus: usize, visible: usize) -> usize {
+    current.clamp(focus.saturating_sub(visible - 1), focus)
+}
+
+pub enum DiscoveryPrompt {
+    Source,
+    Target,
+}
+
+impl DiscoveryPrompt {
+    pub fn copy(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Source => (
+                "Press one remote button",
+                "Press and release the button you want to change. Back cancels.",
+            ),
+            Self::Target => (
+                "Press the target button",
+                "The first button will act like this one. Back cancels.",
+            ),
+        }
+    }
+}
+
+pub struct Panel {
+    pub eyebrow: String,
+    pub title: String,
+    pub hint: String,
+    pub rows: Vec<Row>,
+    pub start: usize,
+    pub focus: usize,
+}
+impl Panel {
+    fn new(eyebrow: &str, title: &str, hint: &str, rows: Vec<Row>) -> Self {
+        Self {
+            eyebrow: eyebrow.to_uppercase(),
+            title: title.to_owned(),
+            hint: hint.to_owned(),
+            rows,
+            start: 0,
+            focus: 0,
+        }
+    }
+}
+
+pub struct Keyboard {
+    pub field: &'static Value,
+    pub value: String,
+    pub focus: usize,
+    pub shift: bool,
+    pub symbols: bool,
+}
+
+impl Keyboard {
+    pub fn keys(&self) -> Vec<String> {
+        let letters = if self.symbols {
+            r#"!@#$%^&*()[]{}<>\|~`_+-=;:'",.?/12345678"#
+        } else {
+            "1234567890qwertyuiopasdfghjkl-zxcvbnm./:"
+        };
+        let mut keys: Vec<_> = letters
+            .chars()
+            .map(|ch| {
+                if self.shift {
+                    ch.to_ascii_uppercase().to_string()
+                } else {
+                    ch.to_string()
+                }
+            })
+            .collect();
+        keys.resize(40, String::new());
+        keys.extend(
+            [
+                "Shift",
+                if self.symbols { "ABC" } else { "#+=" },
+                "Space",
+                "New line",
+                "Delete",
+                "Done",
+            ]
+            .map(String::from),
+        );
+        keys
+    }
+    pub fn move_focus(&mut self, dx: i32, dy: i32) {
+        let col = if self.focus < 40 {
+            self.focus % 10
+        } else {
+            self.focus - 40
+        };
+        let row = (self.focus / 10) as i32;
+        let next = (row + dy).clamp(0, 4);
+        let width = if next == 4 { 6 } else { 10 };
+        self.focus = (next * 10 + (col as i32 + dx).clamp(0, width - 1)) as usize;
+    }
+}
+
+pub struct Model {
+    pub status: Value,
+    pub main: Vec<Row>,
+    pub start: usize,
+    pub focus: usize,
+    pub panels: Vec<Panel>,
+    pub keyboard: Option<Keyboard>,
+    pub error: String,
+    pub toast: String,
+    pub exit: bool,
+    pub busy: bool,
+    pub discovery: Option<DiscoveryPrompt>,
+    pub next: Option<Request>,
+    source: String,
+    piccap: bool,
+    function: String,
+    inputs: Value,
+}
+
+impl Model {
+    pub fn new() -> Self {
+        let mut model = Self {
+            status: Value::Null,
+            main: vec![],
+            start: 0,
+            focus: 1,
+            panels: vec![],
+            keyboard: None,
+            error: String::new(),
+            toast: String::new(),
+            exit: false,
+            busy: true,
+            discovery: None,
+            next: Some(Request::Status),
+            source: String::new(),
+            piccap: false,
+            function: String::new(),
+            inputs: json!({}),
+        };
+        model.rebuild();
+        model
+    }
+    pub fn running(&self) -> bool {
+        self.status["active"] == true
+    }
+    pub fn installed(&self) -> bool {
+        self.status["installed"] == true
+    }
+    fn rebuild(&mut self) {
+        let (primary, job) = if self.status.is_null() {
+            ("Retry", Request::Status)
+        } else if !self.installed() {
+            ("Set up mapper", Request::Install)
+        } else if !self.running() {
+            ("Start mapper", Request::Start)
+        } else {
+            ("Add button", Request::Discover { target: false })
+        };
+        self.main = vec![
+            Row::new("Settings", "", Op::Settings),
+            Row::new(primary, "", Op::Request(job)),
+        ];
+        if let Some(config) = self.status["config"].as_object() {
+            let mut buttons: Vec<_> = config
+                .iter()
+                .map(|(key, value)| Row::new(label(key), describe(value), Op::Edit(key.clone())))
+                .collect();
+            buttons.sort_by(|a, b| a.title.cmp(&b.title));
+            self.main.extend(buttons);
+        }
+        self.select_home(self.focus);
+    }
+    pub fn selection(&self) -> usize {
+        self.panels.last().map_or(self.focus, |p| p.focus)
+    }
+    fn select_home(&mut self, index: usize) {
+        self.focus = index.min(self.main.len() - 1);
+        // Settings and the primary action are pinned above the list.
+        let count = self.main.len() - 2;
+        self.start = scroll_start(self.start, self.focus.saturating_sub(2), HOME_ROWS)
+            .min(count.saturating_sub(HOME_ROWS));
+    }
+    pub fn select(&mut self, index: usize) {
+        if let Some(panel) = self.panels.last_mut() {
+            panel.focus = index.min(panel.rows.len().saturating_sub(1));
+            panel.start = scroll_start(panel.start, panel.focus, PANEL_ROWS);
+        } else {
+            self.select_home(index);
+        }
+    }
+    fn selected(&self) -> Option<Op> {
+        let rows = self.panels.last().map_or(&self.main, |p| &p.rows);
+        rows.get(self.selection()).map(|r| r.op.clone())
+    }
+    pub fn back(&mut self) {
+        if self.busy {
+            return;
+        }
+        self.error.clear();
+        if self.keyboard.take().is_none() && self.panels.pop().is_none() {
+            self.exit = true;
+        }
+    }
+    pub fn move_focus(&mut self, dx: i32, dy: i32) {
+        if self.busy {
+            return;
+        }
+        if let Some(k) = &mut self.keyboard {
+            k.move_focus(dx, dy);
+            return;
+        }
+        if dx != 0
+            && let Some(Op::Field(field)) = self.selected()
+            && self.adjust(field, dx)
+        {
+            return;
+        }
+        if dx == 0 || self.panels.is_empty() {
+            self.select(self.selection().saturating_add_signed((dx + dy) as isize));
+        }
+    }
+    fn request(&mut self, request: Request) {
+        self.discovery = match request {
+            Request::Discover { target: true } => Some(DiscoveryPrompt::Target),
+            Request::Discover { target: false } => Some(DiscoveryPrompt::Source),
+            _ => None,
+        };
+        self.busy = true;
+        self.next = Some(request);
+    }
+    pub fn complete(&mut self, request: Request, reply: Reply) {
+        self.discovery = None;
+        self.busy = false;
+        let reply = match reply {
+            Err(e) => {
+                self.error = match e.as_str() {
+                    "cancelled" => String::new(),
+                    "timeout" => "No button detected. Try again.".to_string(),
+                    _ => e,
+                };
+                return;
+            }
+            Ok(r) => r,
+        };
+        if let Some(status) = reply.get("status") {
+            self.status = status.clone();
+            self.rebuild();
+        }
+        match request {
+            Request::Status => self.piccap = reply["piccap"] == true,
+            Request::Discover { target } => {
+                let key = text(&reply["button"]);
+                if code(key).is_none() {
+                    self.error = format!("Button {} is not recognized.", reply["code"]);
+                    return;
+                }
+                self.picked(key, target);
+            }
+            Request::Apps => {
+                let mut rows: Vec<_> = list(&reply["apps"])
+                    .iter()
+                    .map(|app| {
+                        Row::new(text(&app["title"]), text(&app["id"]), Op::App(app.clone()))
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    rows.push(Row::new(
+                        "No apps found",
+                        "Go back and try again.",
+                        Op::Back,
+                    ));
+                }
+                self.panels.push(Panel::new(
+                    &label(&self.source),
+                    "Open an app",
+                    "Choose an app installed on this TV.",
+                    rows,
+                ));
+            }
+            Request::Logs => {
+                let mut rows: Vec<_> = text(&reply["log"])
+                    .lines()
+                    .rev()
+                    .flat_map(crate::render::log_lines)
+                    .map(|line| Row::new(line, "", Op::Info))
+                    .collect();
+                if rows.is_empty() {
+                    rows.push(Row::new("No log entries yet", "", Op::Back));
+                }
+                self.panels.push(Panel::new(
+                    "Magic Mapper",
+                    "What the mapper sees",
+                    "Most recent entries first.",
+                    rows,
+                ));
+            }
+            Request::Uninstall => self.exit = true,
+            Request::Configure(_) => {
+                self.panels.clear();
+                let index = self
+                    .main
+                    .iter()
+                    .position(|r| matches!(&r.op,Op::Edit(k) if k==&self.source))
+                    .unwrap_or(1);
+                self.select_home(index);
+                self.toast = if reply["stale"] == true {
+                    "This button changed. Review it and try again."
+                } else {
+                    "Remote buttons updated"
+                }
+                .into();
+            }
+            Request::Settings(_) | Request::Start | Request::Stop | Request::Install => {
+                if !self.panels.is_empty() {
+                    let focus = self.panels[0].focus;
+                    self.panels.clear();
+                    self.settings();
+                    self.select(focus);
+                }
+                self.toast = if reply["migrated"] == true {
+                    "Existing mappings imported"
+                } else if self.running() {
+                    "Mapper running"
+                } else {
+                    "Mapper stopped"
+                }
+                .into();
+            }
+        }
+    }
+    fn save(&mut self, binding: Option<Value>) {
+        let mut config = self.status["config"].clone();
+        if let Some(v) = binding {
+            config[&self.source] = v;
+        } else if let Some(m) = config.as_object_mut() {
+            m.remove(&self.source);
+        }
+        match Config::parse(&config) {
+            Ok(_) => self.request(Request::Configure(json!({"key":self.source,"previous":self.status["config"][&self.source],"binding":config[&self.source]}))),
+            Err(e) => self.error = e,
+        }
+    }
+    fn settings(&mut self) {
+        let settings = &self.status["settings"];
+        let ir = settings["ir_input_enabled"] == true;
+        let missing = ir && self.running() && self.status["irInputDevice"].is_null();
+        let rows = if !self.installed() {
+            vec![
+                Row::new(
+                    "Set up mapper",
+                    "Import existing mappings and start at boot.",
+                    Op::Request(Request::Install),
+                ),
+                Row::new("View recent log", "", Op::Request(Request::Logs)),
+                Row::new("Uninstall Magic Mapper", "", Op::Uninstall),
+                Row::new("Done", "", Op::Close),
+            ]
+        } else {
+            vec![
+                Row::new(
+                    "Magic Remote pointer",
+                    if settings["block_mouse"] == true {
+                        "Blocked across the TV"
+                    } else {
+                        "Allowed across the TV"
+                    },
+                    Op::Pointer,
+                ),
+                Row::new(
+                    "IR remote input",
+                    if missing {
+                        "No IR receiver detected"
+                    } else if ir {
+                        "On · Works when Bluetooth is off"
+                    } else {
+                        "Off · Also listen for infrared presses"
+                    },
+                    Op::Request(Request::Settings(json!({"ir_input_enabled":!ir}))),
+                ),
+                if self.running() {
+                    Row::new("Stop mapper", "", Op::Request(Request::Stop))
+                } else {
+                    Row::new("Start mapper", "", Op::Request(Request::Start))
+                },
+                Row::new("View recent log", "", Op::Request(Request::Logs)),
+                Row::new("Uninstall Magic Mapper", "", Op::Uninstall),
+                Row::new(
+                    "Choose a button by name",
+                    "Includes Back and alternate IR keys",
+                    Op::ListButtons(false),
+                ),
+                Row::new("Done", "", Op::Close),
+            ]
+        };
+        self.panels.push(Panel::new(
+            "Magic Mapper",
+            "Settings",
+            "The mapper runs locally on this TV.",
+            rows,
+        ));
+    }
+    fn edit(&mut self, key: &str) {
+        self.source = key.to_owned();
+        let binding = &self.status["config"][key];
+        let mut rows = vec![
+            Row::new("Change action", "", Op::Categories),
+            Row::new("Restore default action", "Remove this mapping", Op::Restore),
+        ];
+        let custom = binding.is_array() || binding.get("appId").is_some();
+        if custom {
+            rows[0].op = Op::ConfirmReplacement;
+            for item in binding
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| std::slice::from_ref(binding))
+            {
+                rows.push(Row::new(describe(item), "", Op::Info));
+            }
+        }
+        self.panels.push(Panel::new(
+            if custom {
+                "Custom configuration"
+            } else {
+                "Remote button"
+            },
+            &label(key),
+            &describe(binding),
+            rows,
+        ));
+    }
+    fn categories(&mut self) {
+        let rows = list(&catalog()["categories"])
+            .iter()
+            .map(|c| {
+                Row::new(
+                    text(&c["title"]),
+                    text(&c["summary"]),
+                    Op::Category(text(&c["id"]).to_owned()),
+                )
+            })
+            .collect();
+        self.panels.push(Panel::new(
+            &label(&self.source),
+            "What should it do?",
+            "Choose a group. Back returns one level.",
+            rows,
+        ));
+    }
+    fn buttons(&mut self, target: bool) {
+        let mut rows: Vec<_> = BUTTONS
+            .iter()
+            .map(|&(code, key)| Row::new(label(key), format!("Key {code}"), Op::Pick(key, target)))
+            .collect();
+        rows.sort_by(|a, b| a.title.cmp(&b.title));
+        let (title, hint) = if target {
+            (
+                "Copy a button",
+                "The first button will act like the one you choose.",
+            )
+        } else {
+            (
+                "Choose a button",
+                "Changing navigation buttons can prevent you from controlling the TV. Keep another way to navigate available.",
+            )
+        };
+        self.panels
+            .push(Panel::new("Magic Remote", title, hint, rows));
+    }
+
+    fn picked(&mut self, key: &str, target: bool) {
+        if target {
+            self.save(Some(
+                json!({"function":"press_button","inputs":{"button":key}}),
+            ));
+        } else if self.status["config"].get(key).is_some() {
+            self.edit(key);
+        } else {
+            self.source = key.into();
+            self.categories();
+        }
+    }
+
+    fn category(&mut self, id: &str) {
+        let category = list(&catalog()["categories"])
+            .iter()
+            .find(|c| c["id"] == id)
+            .unwrap();
+        let mut rows: Vec<_> = list(&catalog()["actions"])
+            .iter()
+            .filter(|a| a["category"] == id)
+            .map(|a| {
+                let missing = a["requires"] == "piccap" && !self.piccap;
+                Row::new(
+                    text(&a["title"]),
+                    if missing {
+                        "PicCap is unavailable"
+                    } else {
+                        text(&a["summary"])
+                    },
+                    if missing {
+                        Op::Info
+                    } else {
+                        Op::Choose(text(&a["id"]).into())
+                    },
+                )
+            })
+            .collect();
+        if id == "common" {
+            rows.push(Row::new(
+                "Copy a button by name",
+                "Choose from every supported button.",
+                Op::ListButtons(true),
+            ));
+        }
+        self.panels.push(Panel::new(
+            &label(&self.source),
+            text(&category["title"]),
+            text(&category["summary"]),
+            rows,
+        ));
+    }
+    fn editor(&mut self, id: &str, app: Option<Value>) {
+        self.function = id.to_owned();
+        self.inputs = json!({});
+        let definition = action(id);
+        let mut rows = vec![];
+        for field in list(&definition["inputs"]) {
+            let name = text(&field["name"]);
+            if let Some(value) = field.get("default") {
+                self.inputs[name] = value.clone();
+            }
+            if let Some(title) = field["label"].as_str() {
+                rows.push(Row::new(title, "", Op::Field(field)));
+            }
+        }
+        let current = &self.status["config"][&self.source];
+        if current["function"] == id
+            && app
+                .as_ref()
+                .is_none_or(|a| a["id"] == current["inputs"]["app_id"])
+            && let Some(map) = current["inputs"].as_object()
+        {
+            for (key, value) in map {
+                self.inputs[key] = value.clone();
+            }
+        }
+        let title = if let Some(app) = app {
+            self.inputs["app_id"] = app["id"].clone();
+            self.inputs["app_title"] = app["title"].clone();
+            format!("Open {}", text(&app["title"]))
+        } else {
+            text(&definition["title"]).into()
+        };
+        rows.push(Row::new("Save action", "", Op::Save));
+        self.panels.push(Panel::new(
+            &label(&self.source),
+            &title,
+            definition["warning"]
+                .as_str()
+                .unwrap_or_else(|| text(&definition["summary"])),
+            rows,
+        ));
+        self.refresh_fields();
+    }
+
+    fn refresh_fields(&mut self) {
+        for row in &mut self.panels.last_mut().unwrap().rows {
+            let Op::Field(field) = row.op else { continue };
+            let v = &self.inputs[text(&field["name"])];
+            row.detail = match text(&field["type"]) {
+                "boolean" => {
+                    if *v == true {
+                        "On".into()
+                    } else {
+                        "Off".into()
+                    }
+                }
+                "choice" => list(&field["options"])
+                    .iter()
+                    .find(|o| o["value"] == *v)
+                    .map(|o| text(&o["label"]).to_owned())
+                    .unwrap_or_default(),
+                _ if v.is_null() => field["placeholder"]
+                    .as_str()
+                    .unwrap_or("Select to enter text")
+                    .into(),
+                _ if field["name"] == "headers" => "Headers saved".into(),
+                _ => v
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| v.to_string()),
+            };
+        }
+    }
+
+    fn adjust(&mut self, field: &Value, direction: i32) -> bool {
+        let name = text(&field["name"]);
+        let value = &self.inputs[name];
+        self.inputs[name] = match text(&field["type"]) {
+            "boolean" => json!(*value != true),
+            "choice" => {
+                let opts = list(&field["options"]);
+                let index = opts
+                    .iter()
+                    .position(|o| o["value"] == *value)
+                    .unwrap_or_default() as i32;
+                opts[(index + direction).rem_euclid(opts.len() as i32) as usize]["value"].clone()
+            }
+            "integer" | "number" => {
+                let min = field["min"].as_f64().unwrap_or(0.);
+                let max = field["max"].as_f64().unwrap_or(1e9);
+                let next = (value.as_f64().unwrap_or(min)
+                    + f64::from(direction) * field["step"].as_f64().unwrap_or(1.))
+                .clamp(min, max);
+                if field["type"] == "integer" {
+                    json!(next as i64)
+                } else {
+                    json!((next * 100.).round() / 100.)
+                }
+            }
+            _ => return false,
+        };
+        self.refresh_fields();
+        true
+    }
+
+    fn enter(&mut self, field: &'static Value) {
+        if matches!(text(&field["type"]), "boolean" | "choice") {
+            self.adjust(field, 1);
+            return;
+        }
+        let value = &self.inputs[text(&field["name"])];
+        let value = match value {
+            Value::Null => String::new(),
+            Value::String(s) => s.clone(),
+            Value::Array(a) => a.iter().map(text).collect::<Vec<_>>().join("\n"),
+            _ => value.to_string(),
+        };
+        self.keyboard = Some(Keyboard {
+            field,
+            value,
+            focus: 0,
+            shift: false,
+            symbols: false,
+        });
+    }
+    fn finish_input(&mut self) -> Result<(), String> {
+        let k = self.keyboard.as_ref().unwrap();
+        let name = text(&k.field["name"]);
+        let raw = &k.value;
+        if raw.is_empty() && k.field["allowEmpty"] != true {
+            if k.field["required"] == true {
+                return Err(format!("Enter {}.", text(&k.field["label"])));
+            }
+            self.inputs.as_object_mut().unwrap().remove(name);
+        } else {
+            self.inputs[name] = match text(&k.field["type"]) {
+                "integer" => json!(
+                    raw.trim()
+                        .parse::<i64>()
+                        .map_err(|_| "Enter a whole number.")?
+                ),
+                "number" => json!(raw.trim().parse::<f64>().map_err(|_| "Enter a number.")?),
+                "object" => serde_json::from_str::<Value>(raw)
+                    .ok()
+                    .filter(|v| v.is_object())
+                    .ok_or("Enter a JSON object.")?,
+                "stringList" => json!(
+                    raw.lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                ),
+                _ => json!(raw),
+            }
+        }
+        self.keyboard = None;
+        self.refresh_fields();
+        Ok(())
+    }
+    fn type_key(&mut self) {
+        let k = self.keyboard.as_mut().unwrap();
+        match k.keys()[k.focus].as_str() {
+            "Shift" => k.shift = !k.shift,
+            "#+=" | "ABC" => k.symbols = !k.symbols,
+            "Space" => k.value.push(' '),
+            "New line" => k.value.push('\n'),
+            "Delete" => {
+                k.value.pop();
+            }
+            "Done" => {
+                if let Err(message) = self.finish_input() {
+                    self.error = message
+                }
+            }
+            ch => k.value.push_str(ch),
+        }
+    }
+
+    pub fn activate(&mut self) {
+        if self.busy {
+            return;
+        }
+        self.error.clear();
+        self.toast.clear();
+        if self.keyboard.is_some() {
+            self.type_key();
+            return;
+        }
+        let Some(op) = self.selected() else { return };
+        match op {
+            Op::Request(job) => self.request(job),
+            Op::Settings if !self.status.is_null() => self.settings(),
+            Op::Settings => self.request(Request::Status),
+            Op::Pointer => {
+                let block = self.status["settings"]["block_mouse"] != true;
+                self.panels.push(Panel::new(
+                    "Magic Remote",
+                    if block {
+                        "Disable the pointer?"
+                    } else {
+                        "Enable the pointer?"
+                    },
+                    "This applies across the TV. You can still navigate with the arrow buttons.",
+                    vec![
+                        Row::new("Cancel", "", Op::Back),
+                        Row::new(
+                            if block {
+                                "Disable pointer"
+                            } else {
+                                "Enable pointer"
+                            },
+                            "",
+                            Op::Request(Request::Settings(json!({"block_mouse":block}))),
+                        ),
+                    ],
+                ));
+            }
+            Op::Uninstall => self.panels.push(Panel::new(
+                "Magic Mapper",
+                "Uninstall Magic Mapper?",
+                "This removes the app, all mappings and the boot hook.",
+                vec![
+                    Row::new("Cancel", "", Op::Back),
+                    Row::new(
+                        "Uninstall Magic Mapper",
+                        "",
+                        Op::Request(Request::Uninstall),
+                    ),
+                ],
+            )),
+            Op::ListButtons(target) => self.buttons(target),
+            Op::Pick(key, target) => self.picked(key, target),
+            Op::Edit(key) => self.edit(&key),
+            Op::Restore => self.save(None),
+            Op::ConfirmReplacement => self.panels.push(Panel::new(
+                &label(&self.source),
+                "Replace custom rule?",
+                "Saving a new action replaces all actions and app conditions for this button.",
+                vec![
+                    Row::new("Cancel", "", Op::Back),
+                    Row::new("Change action", "", Op::Categories),
+                ],
+            )),
+            Op::Categories => self.categories(),
+            Op::Category(id) => self.category(&id),
+            Op::Choose(id) => match text(&action(&id)["editor"]) {
+                "apps" => self.request(Request::Apps),
+                "button" => self.request(Request::Discover { target: true }),
+                "fields" => self.editor(&id, None),
+                _ if id == "disabled" => self.save(Some(json!("disabled"))),
+                _ => self.save(Some(json!({"function":id,"inputs":{}}))),
+            },
+            Op::App(app) => self.editor("launch_app", Some(app)),
+            Op::Field(field) => self.enter(field),
+            Op::Save => self.save(Some(json!({"function":self.function,"inputs":self.inputs}))),
+            Op::Back => self.back(),
+            Op::Close => self.panels.clear(),
+            Op::Info => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(config: Value) -> Model {
+        let mut m = Model::new();
+        m.next.take();
+        m.complete(
+            Request::Status,
+            Ok(json!({"status":{"installed":true, "active":true, "config":config}})),
+        );
+        m
+    }
+
+    #[test]
+    fn every_button_is_accessible_even_when_back_cancels_discovery() {
+        for &(_, key) in BUTTONS {
+            let mut m = model(json!({}));
+            for target in [false, true] {
+                m.buttons(target);
+                let rows = &m.panels.last().unwrap().rows;
+                let i = rows
+                    .iter()
+                    .position(|row| matches!(row.op,Op::Pick(k,t) if k==key && target==t))
+                    .unwrap();
+                m.select(i);
+                m.activate();
+            }
+            let Some(Request::Configure(config)) = m.next else {
+                panic!()
+            };
+            assert_eq!(config["key"], key);
+            assert_eq!(config["binding"]["inputs"]["button"], key);
+        }
+    }
+    #[test]
+    fn changing_custom_rules_warns_before_replacing_them() {
+        let action = json!({"function":"screen_off","inputs":{}, "appId":"youtube"});
+        for binding in [
+            action.clone(),
+            json!([action, {"function":"screen_off","inputs":{}}]),
+        ] {
+            let mut m = model(json!({"red":binding}));
+            m.select(2);
+            m.activate();
+            m.activate();
+            let panel = m.panels.last().unwrap();
+            assert!(panel.hint.contains("replaces"));
+            assert!(matches!(panel.rows[panel.focus].op, Op::Back));
+            m.activate();
+            assert_eq!(m.status["config"]["red"], binding);
+            assert!(m.next.is_none());
+            m.activate();
+            m.select(1);
+            m.activate();
+            assert_eq!(m.panels.last().unwrap().title, "What should it do?");
+        }
+    }
+
+    #[test]
+    fn long_log_entries_can_be_read_end_to_end() {
+        let mut m = model(json!({}));
+        let entry = "接続 failed ".repeat(100) + &"W".repeat(90);
+        m.complete(Request::Logs, Ok(json!({"log":format!("older\n{entry}")})));
+        let rows = &m.panels.last().unwrap().rows;
+        assert!(rows.len() > 2);
+        assert_eq!(rows.last().unwrap().title, "older");
+        assert_eq!(
+            rows[..rows.len() - 1]
+                .iter()
+                .map(|r| r.title.as_str())
+                .collect::<String>(),
+            entry
+        );
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn hovering_a_visible_row_keeps_the_same_click_target() {
+        let mut m = Model::new();
+        m.status = json!({"config": {"red":"disabled","green":"disabled","yellow":"disabled","blue":"disabled","alexa":"disabled","netflix":"disabled","prime":"disabled"}});
+        m.rebuild();
+        m.select(8);
+        assert_eq!(m.start, 1);
+        m.select(7);
+        assert_eq!(m.start, 1);
+        m.select(2);
+        assert_eq!(m.start, 0);
+        m.category("picture");
+        m.select(7);
+        assert_eq!(m.panels.last().unwrap().start, 1);
+        m.select(6);
+        assert_eq!(m.panels.last().unwrap().start, 1);
+        m.select(0);
+        assert_eq!(m.panels.last().unwrap().start, 0);
+    }
+
+    #[test]
+    fn discovery_explains_the_second_press_and_clears_after_cancel() {
+        let mut m = Model::new();
+        for (target, title) in [
+            (false, "Press one remote button"),
+            (true, "Press the target button"),
+        ] {
+            let job = Request::Discover { target };
+            m.request(job.clone());
+            assert_eq!(m.discovery.as_ref().unwrap().copy().0, title);
+            m.complete(job, Err("cancelled".into()));
+            assert!(m.discovery.is_none());
+            assert!(m.error.is_empty());
+        }
+    }
+}
