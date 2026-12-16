@@ -1,4 +1,5 @@
-//! Portable mapping rules. No device access, worker threads or webOS dependencies.
+#![doc = include_str!("../README.md")]
+
 mod buttons;
 mod config;
 mod engine;

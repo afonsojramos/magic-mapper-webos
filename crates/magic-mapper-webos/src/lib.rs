@@ -1,4 +1,5 @@
-//! Native webOS adapter for the portable Magic Mapper rules.
+#![doc = include_str!("../README.md")]
+
 mod actions;
 mod display;
 mod luna_call;
