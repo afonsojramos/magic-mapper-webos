@@ -398,6 +398,42 @@ fn luma_only_moves_its_own_shortcut() {
 }
 
 #[test]
+fn luma_moves_only_the_tagged_short_press() {
+    let p = Preview::new("shortcut-gestures");
+    p.ok(&["install"]);
+    let shortcut = |key| p.ok(&["luma-shortcut", key]);
+    let config = || p.ok(&["status"])["status"]["config"].clone();
+    shortcut("red");
+    let tagged = config()["red"].clone();
+    let siblings = json!({"long":"disabled","double":{"function":"screen_off"}});
+    let mut wrapped = siblings.clone();
+    wrapped["short"] = tagged.clone();
+    p.ok(&[
+        "edit-button",
+        &encode(json!({"key":"red","previous":tagged,"binding":wrapped})),
+    ]);
+    assert_eq!(shortcut("status")["button"], "red");
+    assert_eq!(shortcut("red")["button"], "red");
+    assert_eq!(config()["red"], wrapped);
+    assert_eq!(shortcut("green")["button"], "green");
+    assert_eq!(config(), json!({"red":siblings,"green":tagged}));
+    assert_eq!(shortcut("red")["button"], "red");
+    assert_eq!(config(), json!({"red":wrapped}));
+    assert_eq!(shortcut("off")["button"], "off");
+    assert_eq!(config(), json!({"red":siblings}));
+
+    let mut scoped = tagged.clone();
+    scoped["appId"] = json!("com.example.app");
+    let manual = json!({"red":{"short":[tagged]},"blue":{"short":scoped},"green":{"long":tagged}});
+    p.ok(&["configure", &encode(manual.clone())]);
+    assert_eq!(shortcut("status")["button"], "off");
+    assert_eq!(shortcut("red")["button"], "conflict");
+    assert_eq!(shortcut("blue")["button"], "conflict");
+    assert_eq!(shortcut("off")["button"], "off");
+    assert_eq!(config(), manual);
+}
+
+#[test]
 fn editor_merges_other_buttons_and_preserves_a_paused_mapper() {
     let p = Preview::new("editor");
     p.ok(&["install"]);
@@ -419,4 +455,157 @@ fn editor_merges_other_buttons_and_preserves_a_paused_mapper() {
     let status = p.ok(&["status"]);
     assert_eq!(status["status"]["config"], json!({"green":"disabled"}));
     assert_eq!(status["status"]["active"], false);
+}
+
+#[test]
+fn launcher_and_cli_share_one_runtime_and_preserve_unrelated_state() {
+    let p = Preview::new("runtime");
+    let runtime =
+        magic_mapper_runtime::Runtime::preview(p.0.clone(), env!("CARGO_BIN_EXE_mapperctl").into())
+            .unwrap();
+    runtime.install().unwrap();
+    let hooks = p.0.join("init.d");
+    for path in [
+        p.0.join("inputhook"),
+        hooks.join("inputhook"),
+        hooks.join("66-luma-shortcut"),
+    ] {
+        fs::write(path, "fixture").unwrap();
+    }
+    let report = runtime.diagnostics().unwrap();
+    assert_eq!(report, p.ok(&["diagnose"])["diagnostics"]);
+    for key in ["inputHookMarker", "inputHookStartup", "lumaShortcutHook"] {
+        assert_eq!(report[key], true);
+    }
+    assert_eq!(report["pythonRunning"], false);
+    assert_eq!(fs::read(hooks.join("inputhook")).unwrap(), b"fixture");
+    let pid = runtime.status().unwrap()["pid"].clone();
+    assert_eq!(pid, p.ok(&["status"])["status"]["pid"]);
+    runtime
+        .edit("red", &Value::Null, &json!("disabled"))
+        .unwrap();
+    assert_eq!(
+        runtime
+            .edit("red", &Value::Null, &json!({"function":"screen_off"}))
+            .unwrap()["stale"],
+        true
+    );
+    assert_eq!(runtime.luma_shortcut("red").unwrap()["button"], "conflict");
+    runtime.stop().unwrap();
+    assert_eq!(p.ok(&["status"])["status"]["active"], false);
+}
+
+#[test]
+fn test_action_validates_without_mutating_state() {
+    let p = Preview::new("test-action");
+    let before = p.ok(&["install"])["status"].clone();
+    let ok = p.ok(&[
+        "test-action",
+        &encode(json!({"function":"show_display_info"})),
+    ]);
+    assert_eq!(ok["preview"], true);
+    for value in [
+        json!({"function":"unknown"}),
+        json!({"function":"luna_call","inputs":{"endpoint":"luna://unknown/run","payload":{}}}),
+        json!([]),
+    ] {
+        assert_eq!(p.call(&["test-action", &encode(value)])["ok"], false);
+    }
+    let after = p.ok(&["status"])["status"].clone();
+    for field in ["pid", "config", "settings"] {
+        assert_eq!(after[field], before[field]);
+    }
+}
+
+#[test]
+fn backup_validates_before_replacing_and_never_touches_settings() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let p = Preview::new("backup");
+    p.ok(&["install"]);
+    let old = json!({"red":"disabled"});
+    let digest = p.ok(&["configure", &encode(old.clone())])["status"]["configDigest"].clone();
+    p.ok(&["export"]);
+    let path = p.0.join("mappings.json");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), old);
+    let current = p.ok(&["configure", &encode(json!({"blue":"disabled"}))])["status"].clone();
+    assert_eq!(p.ok(&["import", digest.as_str().unwrap()])["stale"], true);
+    for invalid in [
+        b"invalid".to_vec(),
+        br#"{"red":{"function":"unknown"}}"#.to_vec(),
+        vec![b' '; 1024 * 1024 + 1],
+    ] {
+        fs::write(&path, invalid).unwrap();
+        assert_eq!(p.call(&["import"])["ok"], false);
+        assert_eq!(p.ok(&["status"])["status"]["pid"], current["pid"]);
+    }
+    fs::remove_file(&path).unwrap();
+    symlink(p.0.join("config.json"), &path).unwrap();
+    assert_eq!(p.call(&["import"])["ok"], false);
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, bytes).unwrap();
+    let state = p.ok(&["import", current["configDigest"].as_str().unwrap()])["status"].clone();
+    assert_eq!(state["config"], old);
+    assert_eq!(state["settings"], current["settings"]);
+    p.ok(&["stop"]);
+    assert_eq!(p.ok(&["import"])["status"]["active"], false);
+    fs::write(&path, br#"{"green":"disabled"}"#).unwrap();
+    let paused = p.ok(&["import"]);
+    assert_eq!(paused["status"]["active"], false);
+    assert_eq!(paused["status"]["config"], json!({"green":"disabled"}));
+}
+
+#[test]
+fn gestures_reach_workers_while_idle_and_after_foreground_lookup() {
+    let p = Preview::new("gestures");
+    p.ok(&["install"]);
+    let mapping = json!({"red":{
+        "short":{"function":"screen_off"},
+        "long":{"function":"show_display_info"},
+        "double":{"function":"toggle_piccap","appId":"movies"}
+    }});
+    p.ok(&["configure", &encode(mapping)]);
+    let tap = || {
+        p.send("key 398 1");
+        p.send("key 398 0");
+    };
+    let log = || p.ok(&["logs"])["log"].as_str().unwrap().to_string();
+    p.send("foreground movies");
+    tap();
+    tap();
+    p.until(|| log().contains("Preview: toggle_piccap"));
+    tap();
+    p.until(|| log().contains("Preview: screen_off"));
+    p.send("key 398 1");
+    thread::sleep(Duration::from_millis(1100));
+    p.send("key 398 0");
+    p.until(|| log().contains("Preview: show_display_info"));
+    assert_eq!(log().matches("Preview:").count(), 3);
+}
+
+#[test]
+fn launcher_reaps_daemon_after_stop() {
+    let p = Preview::new("reap");
+    let runtime =
+        magic_mapper_runtime::Runtime::preview(p.0.clone(), env!("CARGO_BIN_EXE_mapperctl").into())
+            .unwrap();
+    runtime.install().unwrap();
+    let pid = runtime.status().unwrap()["pid"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    runtime.stop().unwrap();
+    // A zombie still has a process-table entry until the parent waits for it.
+    p.until(|| {
+        !Command::new("ps")
+            .args(["-p", &pid])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    });
 }

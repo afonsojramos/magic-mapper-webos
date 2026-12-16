@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{self, Read, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -118,6 +118,32 @@ impl Store {
             legacy: "/home/root/magic_mapper_config.json".into(),
             preview: false,
         })
+    }
+
+    // A launcher can outlive an app removal. Check again under the transaction
+    // lock before replacing hooks or stopping a working mapper.
+    pub fn check_runtime(&self) -> Result<()> {
+        fn executable(path: &Path) -> Result<()> {
+            let metadata = fs::symlink_metadata(path).map_err(|error| {
+                format!(
+                    "Reinstall Magic Mapper. Cannot inspect {} ({error})",
+                    path.display()
+                )
+            })?;
+            if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+                return Err(format!(
+                    "Reinstall Magic Mapper. {} must be a regular executable file.",
+                    path.display()
+                )
+                .into());
+            }
+            Ok(())
+        }
+        executable(&self.controller)?;
+        if !self.preview {
+            executable(&self.controller.with_file_name("mapperctl.sh"))?;
+        }
+        Ok(())
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
