@@ -1,0 +1,479 @@
+use crate::model::{HOME_ROWS, Model, Op, PANEL_ROWS, text};
+use fontdue::{Font, Metrics};
+use sdl2::{
+    pixels::{Color, PixelFormatEnum},
+    rect::Rect,
+    render::{BlendMode, Canvas, Texture, TextureCreator},
+    video::{Window, WindowContext},
+};
+use std::{collections::HashMap, sync::LazyLock};
+
+const ROW_TITLE_WIDTH: i32 = 522;
+const ROW_TITLE_SIZE: u16 = 20;
+static FONTS: LazyLock<[Font; 2]> = LazyLock::new(|| {
+    [
+        include_bytes!("../../../native/fonts/font-400.ttf") as &[u8],
+        include_bytes!("../../../native/fonts/font-650.ttf") as &[u8],
+    ]
+    .map(|bytes| Font::from_bytes(bytes, Default::default()).expect("bundled UI font"))
+});
+
+// Split after reversing the entries so continuation lines stay in reading order.
+// Reserve the same trailing space that line() uses for an ellipsis.
+pub fn log_lines(line: &str) -> Vec<&str> {
+    let mut result = Vec::new();
+    let mut start = 0;
+    let mut width = 0.;
+    let size = ROW_TITLE_SIZE as f32;
+    for (i, ch) in line.char_indices() {
+        let ch = if ch.is_control() { ' ' } else { ch };
+        let advance = FONTS[1].metrics(ch, size).advance_width;
+        if width + advance + size > ROW_TITLE_WIDTH as f32 {
+            result.push(&line[start..i]);
+            start = i;
+            width = 0.;
+        }
+        width += advance;
+    }
+    result.push(&line[start..]);
+    result
+}
+
+const DARK: Color = Color::RGB(11, 14, 13);
+const SURFACE: Color = Color::RGB(28, 31, 30);
+const PANEL: Color = Color::RGB(21, 25, 24);
+const LINE: Color = Color::RGB(48, 53, 51);
+const WHITE: Color = Color::RGB(246, 247, 243);
+const MUTE: Color = Color::RGB(179, 186, 181);
+const LIME: Color = Color::RGB(228, 255, 67);
+type DrawResult = Result<(), String>;
+struct Glyph<'a> {
+    metrics: Metrics,
+    texture: Option<Texture<'a>>,
+}
+
+pub struct Display<'a> {
+    pub canvas: Canvas<Window>,
+    creator: &'a TextureCreator<WindowContext>,
+    glyphs: HashMap<(char, u16, bool), Glyph<'a>>,
+    pub targets: Vec<(Rect, usize)>,
+}
+
+impl<'a> Display<'a> {
+    pub fn new(
+        mut canvas: Canvas<Window>,
+        creator: &'a TextureCreator<WindowContext>,
+    ) -> Result<Self, String> {
+        canvas
+            .set_logical_size(1920, 1080)
+            .map_err(|e| e.to_string())?;
+        canvas.set_blend_mode(BlendMode::Blend);
+        Ok(Self {
+            canvas,
+            creator,
+            glyphs: HashMap::new(),
+            targets: vec![],
+        })
+    }
+    fn rect(&mut self, rect: Rect, color: Color) -> DrawResult {
+        self.canvas.set_draw_color(color);
+        self.canvas.fill_rect(rect)
+    }
+    fn glyph(&mut self, ch: char, size: u16, bold: bool) -> DrawResult {
+        let key = (ch, size, bold);
+        if self.glyphs.contains_key(&key) {
+            return Ok(());
+        }
+        let (metrics, alpha) = FONTS[bold as usize].rasterize(ch, size as f32);
+        let texture = if alpha.is_empty() {
+            None
+        } else {
+            let mut t = self
+                .creator
+                .create_texture_static(
+                    PixelFormatEnum::RGBA32,
+                    metrics.width as u32,
+                    metrics.height as u32,
+                )
+                .map_err(|e| e.to_string())?;
+            let mut pixels = vec![255; alpha.len() * 4];
+            for (p, a) in pixels.chunks_exact_mut(4).zip(alpha) {
+                p[3] = a;
+            }
+            t.update(None, &pixels, metrics.width * 4)
+                .map_err(|e| e.to_string())?;
+            t.set_blend_mode(BlendMode::Blend);
+            Some(t)
+        };
+        self.glyphs.insert(key, Glyph { metrics, texture });
+        Ok(())
+    }
+
+    fn width(&self, s: &str, size: u16, bold: bool) -> i32 {
+        let font = &FONTS[bold as usize];
+        s.chars()
+            .map(|ch| font.metrics(ch, size as f32).advance_width)
+            .sum::<f32>()
+            .ceil() as i32
+    }
+    fn line(
+        &mut self,
+        s: &str,
+        pos: (i32, i32),
+        max: i32,
+        size: u16,
+        bold: bool,
+        color: Color,
+    ) -> DrawResult {
+        let (x, baseline) = pos;
+        let mut pen = x as f32;
+        let mut chars = s.chars().peekable();
+        while let Some(mut ch) = chars.next() {
+            if ch.is_control() {
+                ch = ' ';
+            }
+            self.glyph(ch, size, bold)?;
+            let w = self.glyphs[&(ch, size, bold)].metrics.advance_width;
+            let clipped = pen
+                + w
+                + (if chars.peek().is_some() {
+                    size as f32
+                } else {
+                    0.
+                })
+                > (x + max) as f32;
+            if clipped {
+                ch = '…';
+                self.glyph(ch, size, bold)?;
+            }
+            let g = self.glyphs.get_mut(&(ch, size, bold)).unwrap();
+            let m = g.metrics;
+            if let Some(texture) = &mut g.texture {
+                texture.set_color_mod(color.r, color.g, color.b);
+                self.canvas.copy(
+                    texture,
+                    None,
+                    Rect::new(
+                        pen.round() as i32 + m.xmin,
+                        baseline - m.ymin - m.height as i32,
+                        m.width as u32,
+                        m.height as u32,
+                    ),
+                )?;
+            }
+            if clipped {
+                break;
+            }
+            pen += w;
+        }
+        Ok(())
+    }
+    fn wrapped(
+        &mut self,
+        s: &str,
+        at: (i32, i32),
+        width: i32,
+        size: u16,
+        lines: usize,
+        color: Color,
+    ) -> DrawResult {
+        let mut line = String::new();
+        let mut index = 1;
+        let mut y = at.1;
+        for word in s.split_whitespace() {
+            if index < lines
+                && !line.is_empty()
+                && self.width(&line, size, false) + self.width(word, size, false) + 8 > width
+            {
+                self.line(&line, (at.0, y), width, size, false, color)?;
+                y += size as i32 + 8;
+                line.clear();
+                index += 1;
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        self.line(&line, (at.0, y), width, size, false, color)
+    }
+    fn center(&mut self, s: &str, r: Rect, size: u16, bold: bool, color: Color) -> DrawResult {
+        let width = (r.width() as i32 - 12).max(0);
+        self.line(
+            s,
+            (
+                r.center().x - self.width(s, size, bold).min(width) / 2,
+                r.center().y + size as i32 / 3,
+            ),
+            width,
+            size,
+            bold,
+            color,
+        )
+    }
+    fn button(&mut self, index: usize, r: Rect, focus: bool, normal: Color) -> DrawResult {
+        self.targets.push((r, index));
+        if focus {
+            self.rect(
+                Rect::new(r.x() - 5, r.y() - 5, r.width() + 10, r.height() + 10),
+                LIME,
+            )?;
+            self.rect(
+                Rect::new(r.x() - 3, r.y() - 3, r.width() + 6, r.height() + 6),
+                DARK,
+            )?;
+        }
+        self.rect(r, if focus { WHITE } else { normal })
+    }
+    fn home(&mut self, model: &Model) -> DrawResult {
+        self.rect(Rect::new(96, 62, 44, 44), LIME)?;
+        self.center("M", Rect::new(96, 62, 44, 44), 24, true, DARK)?;
+        self.line("Magic Mapper", (157, 92), 600, 22, true, WHITE)?;
+        let state = if model.status.is_null() {
+            if model.busy {
+                "Checking"
+            } else {
+                "Unavailable"
+            }
+        } else if model.running() {
+            "Running"
+        } else if model.installed() {
+            "Stopped"
+        } else {
+            "Not set up"
+        };
+        let x = 1736 - self.width(state, 18, false);
+        self.rect(
+            Rect::new(x - 22, 80, 10, 10),
+            if model.running() { LIME } else { MUTE },
+        )?;
+        self.line(state, (x, 91), 200, 18, false, MUTE)?;
+        let hot = model.focus == 0;
+        self.button(0, Rect::new(1768, 56, 56, 56), hot, SURFACE)?;
+        // Draw the settings symbol independently of the installed font coverage.
+        let ink = if hot { DARK } else { WHITE };
+        self.canvas.set_draw_color(ink);
+        for (y, offset) in [(76, -5), (84, 5), (92, -2)] {
+            self.canvas.draw_line((1784, y), (1808, y))?;
+            self.canvas
+                .fill_rect(Rect::new(1793 + offset, y - 3, 6, 6))?;
+        }
+        self.line("Remote buttons", (96, 209), 1300, 52, true, WHITE)?;
+        let count = model.main.len() - 2;
+        self.line(
+            &format!(
+                "{count} button{} changed",
+                if count == 1 { "" } else { "s" }
+            ),
+            (96, 246),
+            920,
+            19,
+            false,
+            MUTE,
+        )?;
+        let primary = Rect::new(1560, 174, 264, 68);
+        self.button(1, primary, model.focus == 1, WHITE)?;
+        let title = if model.status.is_null() && model.busy {
+            "Checking…".into()
+        } else if model.running() && model.installed() {
+            "+   Add button".into()
+        } else {
+            model.main[1].title.clone()
+        };
+        self.center(&title, primary, 20, true, DARK)?;
+        self.rect(Rect::new(96, 290, 1728, 1), LINE)?;
+        if count == 0 {
+            let (heading, copy) = if model.status.is_null() {
+                (
+                    "Connect to the mapper",
+                    "Homebrew Channel must be running as root.",
+                )
+            } else if !model.installed() {
+                (
+                    "Set up your Magic Remote",
+                    "Start Magic Mapper and enable it when your TV starts.",
+                )
+            } else if !model.running() {
+                ("Mapper stopped", "Start the mapper to change a button.")
+            } else {
+                (
+                    "Choose your first button",
+                    "Select Add button, then press a button on your remote.",
+                )
+            };
+            self.line(heading, (96, 413), 1500, 32, true, WHITE)?;
+            self.line(copy, (96, 465), 1500, 24, false, MUTE)?;
+        }
+        let start = model.start;
+        let mut y = 312;
+        for (index, row) in model
+            .main
+            .iter()
+            .enumerate()
+            .skip(2 + start)
+            .take(HOME_ROWS)
+        {
+            let focused = model.focus == index;
+            let r = Rect::new(96, y, 1728, 96);
+            self.button(index, r, focused, SURFACE)?;
+            let fg = if focused { DARK } else { WHITE };
+            self.line(&row.title, (126, y + 57), 340, 22, true, fg)?;
+            self.line(
+                &row.detail,
+                (480, y + 56),
+                1240,
+                19,
+                false,
+                if focused { PANEL } else { MUTE },
+            )?;
+            self.line("›", (1780, y + 56), 36, 27, false, fg)?;
+            y += 108;
+        }
+        let footer = if count == 0 { 960 } else { y + 22 };
+        self.line(
+            "OK   Select          Back   Close          ↑ ↓   Navigate",
+            (96, footer),
+            1250,
+            17,
+            false,
+            MUTE,
+        )?;
+        if count > HOME_ROWS {
+            self.line(
+                &format!("{}–{}  /  {count}", start + 1, start + HOME_ROWS),
+                (1630, footer),
+                194,
+                18,
+                false,
+                MUTE,
+            )?;
+        }
+        Ok(())
+    }
+    fn overlay(&mut self, model: &Model) -> DrawResult {
+        self.targets.clear();
+        self.rect(Rect::new(0, 0, 1920, 1080), Color::RGBA(0, 0, 0, 182))?;
+        self.rect(Rect::new(1200, 0, 720, 1080), PANEL)?;
+        if let Some(prompt) = &model.discovery {
+            let (title, hint) = prompt.copy();
+            self.line("BUTTON DISCOVERY", (1264, 98), 600, 17, true, LIME)?;
+            self.line(title, (1264, 166), 600, 40, true, WHITE)?;
+            self.wrapped(hint, (1264, 229), 592, 23, 3, MUTE)?;
+            return Ok(());
+        }
+        let Some(p) = model.panels.last() else {
+            return Ok(());
+        };
+        self.line(&p.eyebrow, (1264, 85), 592, 17, true, LIME)?;
+        self.line(&p.title, (1264, 148), 592, 38, false, WHITE)?;
+        self.wrapped(&p.hint, (1264, 196), 592, 19, 3, MUTE)?;
+        let start = p.start;
+        for (i, row) in p.rows.iter().enumerate().skip(start).take(PANEL_ROWS) {
+            let y = 286 + ((i - start) * 94) as i32;
+            let focus = i == p.focus;
+            let fg = if focus { DARK } else { WHITE };
+            let sub = if focus { LINE } else { MUTE };
+            let rect = Rect::new(1264, y, 592, 88);
+            self.button(i, rect, focus, PANEL)?;
+            self.line(
+                &row.title,
+                (1282, y + if row.detail.is_empty() { 52 } else { 32 }),
+                ROW_TITLE_WIDTH,
+                ROW_TITLE_SIZE,
+                true,
+                fg,
+            )?;
+            self.wrapped(&row.detail, (1282, y + 57), 516, 16, 2, sub)?;
+            if !matches!(row.op, Op::Info) {
+                self.line("›", (1812, y + 52), 32, 26, false, sub)?;
+            }
+            if !focus {
+                self.rect(Rect::new(1264, y + 87, 592, 1), LINE)?;
+            }
+        }
+        self.line(
+            "Back   Return      OK   Select",
+            (1264, 997),
+            450,
+            18,
+            false,
+            MUTE,
+        )?;
+        if p.rows.len() > PANEL_ROWS {
+            self.line(
+                &format!("{} / {}", p.focus + 1, p.rows.len()),
+                (1732, 997),
+                130,
+                18,
+                false,
+                MUTE,
+            )?;
+        }
+        Ok(())
+    }
+    fn keyboard(&mut self, model: &Model) -> DrawResult {
+        let Some(k) = &model.keyboard else {
+            return Ok(());
+        };
+        self.targets.clear();
+        self.rect(Rect::new(0, 0, 1920, 1080), Color::RGBA(0, 0, 0, 182))?;
+        self.rect(Rect::new(274, 136, 1372, 788), PANEL)?;
+        self.line(text(&k.field["label"]), (336, 221), 1200, 34, true, WHITE)?;
+        let raw = k.value.replace('\n', " ↵ ");
+        let mut offset = raw.len().saturating_sub(360);
+        while !raw.is_char_boundary(offset) {
+            offset += 1
+        }
+        let mut tail = &raw[offset..];
+        while self.width(tail, 25, false) > 1140 {
+            tail = &tail[tail.chars().next().unwrap().len_utf8()..];
+        }
+        self.rect(Rect::new(336, 258, 1248, 82), SURFACE)?;
+        self.line(&format!("{tail}|"), (360, 308), 1198, 25, false, LIME)?;
+        for (i, key) in k.keys().iter().enumerate() {
+            let (x, y, w) = if i < 40 {
+                (336 + (i % 10) as i32 * 125, 382 + (i / 10) as i32 * 82, 114)
+            } else {
+                (336 + (i - 40) as i32 * 209, 724, 198)
+            };
+            let rect = Rect::new(x, y, w, 70);
+            self.button(i, rect, i == k.focus, SURFACE)?;
+            self.center(key, rect, 23, true, if i == k.focus { DARK } else { WHITE })?;
+        }
+        self.line("Back   Discard edits", (336, 855), 900, 19, false, MUTE)?;
+        Ok(())
+    }
+    pub fn draw(&mut self, model: &Model) -> DrawResult {
+        self.targets.clear();
+        if self.glyphs.len() > 1400 {
+            self.glyphs.clear();
+        }
+        self.canvas.set_draw_color(DARK);
+        self.canvas.clear();
+        self.home(model)?;
+        if !model.panels.is_empty() || model.discovery.is_some() {
+            self.overlay(model)?;
+        }
+        self.keyboard(model)?;
+        let message = if !model.error.is_empty() {
+            model.error.as_str()
+        } else if model.busy && model.discovery.is_none() {
+            "Working…"
+        } else {
+            model.toast.as_str()
+        };
+        if !message.is_empty() {
+            let r = Rect::new(96, 990, 1060, 62);
+            self.rect(
+                r,
+                if model.error.is_empty() {
+                    LIME
+                } else {
+                    Color::RGB(255, 182, 154)
+                },
+            )?;
+            self.line(message, (118, 1029), 1016, 20, true, DARK)?;
+        }
+        Ok(())
+    }
+}
