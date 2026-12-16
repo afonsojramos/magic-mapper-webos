@@ -9,6 +9,7 @@ on:
         options:
           - magic-mapper-core
           - magic-mapper-webos
+          - magic-mapper-runtime
         required: true
       version:
         description: Exact version in the selected Cargo.toml
@@ -41,17 +42,17 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           case "$CRATE" in
-            magic-mapper-core|magic-mapper-webos) ;;
+            magic-mapper-core|magic-mapper-webos|magic-mapper-runtime) ;;
             *) exit 1 ;;
           esac
           cargo metadata --locked --format-version 1 --no-deps |
             jq -e --arg name "$CRATE" --arg version "$VERSION" \
               'any(.packages[]; .name == $name and .version == $version)'
-      - run: mbx test --locked -p magic-mapper-core -p magic-mapper-webos
-      - run: mbx doc --locked --no-deps -p magic-mapper-core -p magic-mapper-webos
+      - run: mbx test --locked -p magic-mapper-core -p magic-mapper-webos -p magic-mapper-runtime
+      - run: mbx doc --locked --no-deps -p magic-mapper-core -p magic-mapper-webos -p magic-mapper-runtime
         env:
           RUSTDOCFLAGS: -Dwarnings
-      - run: mbx package --locked -p magic-mapper-core -p magic-mapper-webos
+      - run: mbx package --locked -p magic-mapper-core -p magic-mapper-webos -p magic-mapper-runtime
 
   publish:
     needs: verify
