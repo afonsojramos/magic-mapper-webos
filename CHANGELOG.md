@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.1.0](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.0.0...v2.1.0) (2026-12-16)
+
+Press a remote button to see its key code and whether it uses Bluetooth or IR. You can now map
+unnamed keys, play media from a URL, and show the current display mode. Under **Devices & automation**,
+use **Call a Luna service** to control the screen, volume, mute, or notifications.
+
+### Features
+
+* add media playback, display info and validated Luna calls ([9fa71a4](https://github.com/afonsojramos/magic-mapper-webos/commit/9fa71a429293be6d48885616645f4c4d7b326949))
+* identify and map regional remote keys by code ([0c61f91](https://github.com/afonsojramos/magic-mapper-webos/commit/0c61f91c663c9d5259566de0ccd695abc7b10c6a))
+
 ## [2.0.0](https://github.com/afonsojramos/magic-mapper-webos/compare/v1.2.1...v2.0.0) (2026-12-16)
 
 Magic Mapper now runs natively on rooted LG TVs. Install the ARM package over your existing
