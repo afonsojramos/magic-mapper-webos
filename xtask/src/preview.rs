@@ -159,7 +159,7 @@ impl Preview<'_> {
         )?;
         self.ui(&[
             "up,ok,down,down,down,down,down,ok,expect=Choose a button",
-            "ok,expect=What should it do?,ok,down,down,down,ok,expect=Copy a button,down,ok",
+            "ok,expect=What should it do?,ok,down,down,down,down,ok,expect=Copy a button,down,ok",
             HOME,
         ])?;
         check(
@@ -168,6 +168,19 @@ impl Preview<'_> {
             "1",
         )?;
 
+        self.ui(&[
+            "ok,key=1040,expect=What should it do?",
+            &capture("regional"),
+            "down,down,ok,down,down,down,down,ok,expect=Call a Luna service,right,right,right",
+            &capture("luna"),
+            "down,down,ok",
+            HOME,
+        ])?;
+        check(
+            "regional key and Luna payload",
+            &self.status()?["config"]["code_1040"]["inputs"],
+            json!({"endpoint":"luna://com.webos.audio/setVolume","payload":{"volume":20}}),
+        )?;
         self.catalog()?;
         self.ui(&["up,ok,down,down,down,down,ok,down,ok"])?;
         let state = self.status()?;

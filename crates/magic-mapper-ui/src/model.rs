@@ -80,6 +80,11 @@ pub fn describe(mapping: &Value) -> String {
         "set_energy_mode" => format!("Energy saving · {}", label(text(&v["mode"]))),
         "set_dynamic_tone_mapping" => format!("Dynamic Tone Mapping · {}", text(&v["value"])),
         "send_ir_command" => format!("IR · {}", text(&v["keycode"])),
+        "luna_call" => list(&action("luna_call")["inputs"][0]["options"])
+            .iter()
+            .find(|option| option["value"] == v["endpoint"])
+            .map(|option| format!("Luna · {}", text(&option["label"])))
+            .unwrap_or_else(|| "Call a Luna service".into()),
         "curl" => format!("Webhook · {}", v["method"].as_str().unwrap_or("GET")),
         "send_tcp_command" => format!("TCP · {}:{}", text(&v["ip"]), v["port"]),
         "send_cec_button" => format!("HDMI-CEC key {}", v["code"]),
@@ -703,6 +708,11 @@ impl Model {
                 self.inputs[key] = value.clone();
             }
         }
+        if id == "play_media"
+            && let Some(media) = self.inputs["media_type"].as_str()
+        {
+            self.inputs["media_type"] = json!(media.to_ascii_uppercase());
+        }
         let title = if let Some(app) = app {
             self.inputs["app_id"] = app["id"].clone();
             self.inputs["app_title"] = app["title"].clone();
@@ -763,7 +773,18 @@ impl Model {
                     .iter()
                     .position(|o| o["value"] == *value)
                     .unwrap_or_default() as i32;
-                opts[(index + direction).rem_euclid(opts.len() as i32) as usize]["value"].clone()
+                let next = &opts[(index + direction).rem_euclid(opts.len() as i32) as usize];
+                if self.function == "luna_call" && name == "endpoint" {
+                    let payload = &self.inputs["payload"];
+                    if (payload.is_null()
+                        || payload.as_object().is_some_and(|o| o.is_empty())
+                        || *payload == opts[index as usize]["example"])
+                        && next["example"].is_object()
+                    {
+                        self.inputs["payload"] = next["example"].clone();
+                    }
+                }
+                next["value"].clone()
             }
             "integer" | "number" => {
                 let min = field["min"].as_f64().unwrap_or(0.);
@@ -991,6 +1012,60 @@ mod tests {
             assert!(!m.error.is_empty());
             assert!(m.panels.is_empty());
         }
+    }
+
+    #[test]
+    fn endpoint_changes_suggest_an_example_without_erasing_custom_payloads() {
+        let mut m = model(json!({}));
+        m.editor("luna_call", None);
+        let field = list(&action("luna_call")["inputs"])
+            .iter()
+            .find(|f| f["name"] == "endpoint")
+            .unwrap();
+        let options = list(&field["options"])
+            .windows(2)
+            .find(|pair| {
+                pair[0]["example"]
+                    .as_object()
+                    .is_some_and(|o| !o.is_empty())
+                    && pair[0]["example"] != pair[1]["example"]
+            })
+            .unwrap();
+        for payload in [
+            None,
+            Some(json!({})),
+            Some(options[0]["example"].clone()),
+            Some(json!({"custom":42})),
+        ] {
+            m.inputs = json!({"endpoint":options[0]["value"]});
+            if let Some(value) = payload {
+                m.inputs["payload"] = value;
+            }
+            let custom = m.inputs["payload"].get("custom").is_some();
+            m.adjust(field, 1);
+            assert_eq!(m.inputs["endpoint"], options[1]["value"]);
+            assert_eq!(
+                m.inputs["payload"],
+                if custom {
+                    json!({"custom":42})
+                } else {
+                    options[1]["example"].clone()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn media_editor_matches_a_lowercase_saved_type_to_its_choice() {
+        let mut m = model(json!({"red":{"function":"play_media","inputs":{"media_type":"video"}}}));
+        m.edit("red");
+        m.editor("play_media", None);
+        assert_eq!(m.inputs["media_type"], "VIDEO");
+        assert!(m.panels.last().unwrap().rows.iter().any(
+            |row| matches!(row.op,Op::Field(f) if f["name"]=="media_type")
+                && !row.detail.is_empty()
+        ));
+        assert_eq!(m.status["config"]["red"]["inputs"]["media_type"], "video");
     }
 
     #[test]

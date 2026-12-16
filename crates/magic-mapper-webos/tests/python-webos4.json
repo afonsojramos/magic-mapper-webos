@@ -1,6 +1,6 @@
 {
   "major": 4,
-  "reply": {"settings": {"backlight": 3, "energySaving": "auto", "eyeComfortMode": "on"}, "isRunning": false},
+  "reply": {"settings": {"backlight": 3, "energySaving": "auto", "eyeComfortMode": "on"}, "isRunning": false, "appId": "com.webos.app.hdmi1", "appInfo": {"title": "HDMI 1"}, "dimension": {"dynamicRange": "hdr10"}, "width": 3840, "height": 2160, "frameRate": 239},
   "bluetooth_active": false,
   "traces": [
     {"action": {"function": "disabled", "inputs": {}}, "calls": []},
@@ -43,6 +43,9 @@
     {"action": {"function": "curl", "inputs": {"url": "https://example.test/", "headers": "X-Test: yes"}}, "calls": [["https://example.test/", "GET", ["X-Test: yes"], null]]},
     {"action": {"function": "curl", "inputs": {"url": "https://example.test/", "method": "POST", "headers": ["X-A: a", "X-B: b"], "data": "Olá"}}, "calls": [["https://example.test/", "POST", ["X-A: a", "X-B: b"], "Olá"]]},
     {"action": {"function": "send_tcp_command", "inputs": {"ip": "192.0.2.1", "port": 5000, "command": "power on", "timeout": 0.25}}, "calls": [["192.0.2.1", 5000, "power on", 0.25]]},
-    {"action": {"function": "send_tcp_command", "inputs": {"ip": "192.0.2.1", "port": 5000, "command": "power off\r\n", "timeout": 0.25}}, "calls": [["192.0.2.1", 5000, "power off\r\n", 0.25]]}
+    {"action": {"function": "send_tcp_command", "inputs": {"ip": "192.0.2.1", "port": 5000, "command": "power off\r\n", "timeout": 0.25}}, "calls": [["192.0.2.1", 5000, "power off\r\n", 0.25]]},
+    {"action": {"function": "play_media", "inputs": {"url": "https://example.test/video.mp4"}}, "calls": [["com.webos.applicationManager/launch", {"id": "com.webos.app.photovideo", "params": {"payload": [{"fullPath": "https://example.test/video.mp4", "mediaType": "VIDEO", "deviceType": "DMR"}]}}]]},
+    {"action": {"function": "play_media", "inputs": {"url": "http://example.test/audio.mp3", "media_type": "audio"}}, "calls": [["com.webos.applicationManager/launch", {"id": "com.webos.app.photovideo", "params": {"payload": [{"fullPath": "http://example.test/audio.mp3", "mediaType": "AUDIO", "deviceType": "DMR"}]}}]]},
+    {"action": {"function": "show_display_info", "inputs": {}}, "calls": [["com.webos.service.applicationmanager/getForegroundAppInfo", {}], ["com.webos.service.applicationmanager/getAppInfo", {"id": "com.webos.app.hdmi1"}], ["com.webos.service.tv.display/getDisplayInfo", {"sinkType": "MAIN"}], ["com.webos.settingsservice/getSystemSettings", {"category": "picture"}], ["com.webos.notification/createToast", {"message": "HDMI 1: 3840x2160 @ 23.9 Hz, HDR"}]]}
   ]
 }
