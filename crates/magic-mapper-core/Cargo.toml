@@ -1,6 +1,11 @@
 [package]
 name = "magic-mapper-core"
-version.workspace = true
+version = "0.1.0"
+description = "Parse LG Magic Remote mappings and route button events without device access"
+repository.workspace = true
+readme = "README.md"
+keywords = ["webos", "lg", "remote", "tv", "buttons"]
+categories = ["config"]
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
