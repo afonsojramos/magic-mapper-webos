@@ -5,13 +5,14 @@ redirect a button without editing JSON over SSH.
 
 ![Magic Mapper remote buttons screen](assets/screenshots/remote-buttons.png)
 
-This is an independent Homebrew wrapper around
-[Magic Mapper](https://github.com/andrewfraley/magic_mapper), not an official Magic Mapper project.
-The upstream mapper stays unmodified and pinned to version 1.1.0.
+This independent Homebrew app implements the button and action rules of
+[Magic Mapper](https://github.com/andrewfraley/magic_mapper) 1.1.0. The app uses Rust and SDL-webOS.
 
 ## What it can do
 
-- Discover a remote button while suppressing its normal action.
+- Discover a remote button while suppressing its normal action. Back cancels discovery.
+- Select any of the 54 named buttons under **Settings → Choose a button by name**. To copy Back or a
+  key missing from your remote, use **Everyday actions → Copy a button by name**.
 - Disable branded shortcuts such as Netflix, Prime Video, Disney+, Rakuten TV, or Alexa.
 - Open any app installed on the TV.
 - Make one remote button behave like another.
@@ -31,13 +32,23 @@ one-level-at-a-time Back navigation.
 
 - A rooted LG webOS TV.
 - Homebrew Channel running as root.
-- Python 3.7 or newer on the TV, either built in at `/usr/bin/python3` or installed through Entware
-  at `/opt/bin/python3` (including the `webos-entware-root` helper from
-  [WEBOS-ENTWARE-INSTALLER](https://github.com/ohmybahgosh/WEBOS-ENTWARE-INSTALLER) on webOS 4 to
-  6).
+- The native ARM package uses the webOS Wayland and GLES2 libraries. Webhooks also require
+  `/usr/bin/curl`. The app bundles SDL-webOS and runs without Python.
+- Older `_all.ipk` releases need Python 3.7 or newer at `/usr/bin/python3` or `/opt/bin/python3`
+  through Entware.
 
-The current hardware target is an LG C3 running webOS 25 (internal webOS 10.3.1). Wider hardware
-compatibility has not yet been claimed.
+On an LG C3 running webOS 25 (internal 10.3.1), an isolated native build displayed the editor,
+listed installed apps, discovered simulated presses on both Bluetooth and IR input devices, and
+opened Luma four times from the red button, including three rapid relaunches. These checks used a
+separate app ID and temporary state. They did not exercise an in-place upgrade or cold boot.
+
+On webOS 10, the TV can ignore launch requests during Luma startup. For a plain Luma launch, the
+mapper waits until the current Luma process is 3.2 seconds old and drops the request if another app
+takes focus during that wait. Launches with parameters skip this check.
+
+The earlier Python build was also tested on the C3.
+[SiriosDev reported](https://github.com/afonsojramos/magic-mapper-webos/issues/8) that the earlier
+build also worked on a 55NANO776PA running webOS 6.5.3 after several reboots.
 
 ## Rooting the TV
 
@@ -108,7 +119,7 @@ manages.
 Magic Mapper can be installed without the webOS Homebrew repository. This only replaces the app's
 distribution path: the TV still needs root access and Homebrew Channel running as root.
 
-Download the latest `com.github.afonsojramos.magicmapper_*_all.ipk` from the
+Download the IPK from the
 [GitHub releases page](https://github.com/afonsojramos/magic-mapper-webos/releases/latest).
 
 ### webOS Dev Manager (documented, not yet tested)
@@ -123,9 +134,10 @@ yet tested the following path with Magic Mapper:
 
 Dev Manager works on Windows, macOS, and Linux and does not require the LG SDK.
 
-### Command line (tested)
+### Command line
 
-This is the installation method used for the current LG C3 hardware testing.
+The earlier LG C3 tests used the command line. Local native builds end in `_arm.ipk`. Earlier
+releases end in `_all.ipk`.
 
 Configure the TV as a rooted device by following the
 [webOS Homebrew SDK guide](https://www.webosbrew.org/pages/sdk-configuration.html). Once
@@ -135,10 +147,10 @@ Configure the TV as a rooted device by following the
 gh release download --repo afonsojramos/magic-mapper-webos --pattern '*.ipk'
 ```
 
-Then install it:
+Replace `<package.ipk>` with the downloaded filename or the local build in `dist/`.
 
 ```sh
-ares-install --device webos com.github.afonsojramos.magicmapper_*_all.ipk
+ares-install --device webos <package.ipk>
 ```
 
 Installing an update uses the same command and preserves mappings stored under
@@ -146,63 +158,98 @@ Installing an update uses the same command and preserves mappings stored under
 
 ## How it works
 
-The TypeScript interface is built with Vite, SolidJS 2, and Tailwind CSS 4. Vite emits relative
-asset URLs so the compiled application runs directly from its webOS package.
+The native app opens an SDL-webOS window and draws its controls with the GLES2 renderer. It asks
+Homebrew Channel to run `runtime/mapperctl` as root. The controller starts a separate mapper
+process, so closing the editor leaves the mappings active.
 
-The managed runtime in [`runtime/managed_mapper.py`](runtime/managed_mapper.py) owns the input loop
-and loads the upstream actions and button definitions. It adds one-shot discovery, authoritative
-status, graceful input release, and app lifecycle handling.
+The mapper listens to Bluetooth and optionally IR. It forwards unmapped events to the TV, preserving
+press, repeat, release and synchronization events. On internal webOS 10 and later it selects the
+output device that preserves Back behavior. It checks the current app on conditional key presses.
+Editing a custom binding in the app replaces its action list and app conditions after confirmation.
+Use the controller to supply a complete custom configuration.
 
-The managed loop uses upstream 1.1.0's input-device names and automatic output-device selection,
-including the webOS 25 Back fix. Unmapped input, including Back, passes through unchanged, with its
-original press, repeat, release, and synchronization events.
+### Using the mapper from a launcher
 
-The upstream source pin and checksum live in [`vendor/upstream.json`](vendor/upstream.json).
-Packaging verifies that [`vendor/magic_mapper.py`](vendor/magic_mapper.py) still matches that
-checksum.
+Luma builds with **Settings → System → Remote button** can use the installed mapper.
+`mapperctl luma-shortcut status` reports the assigned button. Pass a color or supported
+app button to move the shortcut, or `off` to remove it. The controller returns
+`"button":"conflict"` if another mapping owns the button. If Luma already runs its own
+shortcut, turn it off before setting up Magic Mapper, then choose the button again.
+
+A launcher can depend on [magic-mapper-core](crates/magic-mapper-core) for the button table,
+configuration validation, discovery and mapping rules.
+[magic-mapper-webos](crates/magic-mapper-webos) reexports the core and supplies the TV services and
+input devices. Both crates can be used without the editor. With this checkout beside the launcher's
+Cargo project, add the dependency below.
+
+```toml
+[dependencies]
+magic-mapper-webos = { path = "../magic-mapper-webos/crates/magic-mapper-webos" }
+```
+
+Open `input::Devices` once for the selected sources. Feed key events to `core::Engine::key` and call
+`Devices::forward` for `Effect::Pass`. Run the actions in `Effect::Launch` in order on a worker. See
+the [standalone daemon](crates/magic-mapper-cli/src/daemon.rs) for discovery, disconnect handling
+and shutdown. Only one process can own a remote exclusively. When the standalone mapper is active,
+bind a button to **Open an app** to start a launcher.
 
 ## Development
 
-[Nub](https://nubjs.com/) 0.7.5 and Node.js 24 or newer are required.
+Install Rust through rustup, SDL2 development files, pkg-config, curl and tar. The repository
+pins Rust 1.93.0 with Clippy and rustfmt. Use [mbx](https://mr-boxington.jdx.dev/) 2.x for
+cached builds. If you use mise, `mise install` installs the pinned mbx version.
 
 ```sh
-nub ci
-nub run check
-nub run package
+rustup target add armv7-unknown-linux-gnueabi
+mbx xtask sdk
+mbx xtask check
+mbx xtask test-native
+mbx xtask package
 ```
 
-The IPK is written to `dist/`. `nub run manifest` creates the Homebrew Channel release manifest and
-the `repo.json` repository index beside it.
+The SDK installs under `build/toolchain`. Set `WEBOS_NDK` to reuse a relocated SDK. The
+`package` task cross-compiles the editor and controller, verifies the SDL-webOS library, and
+checks the IPK contents and permissions. It writes the IPK, manifest and Homebrew Channel
+index to `dist/`. Use `mbx xtask build-tv` to build just the TV binaries.
 
-Useful commands:
+For optional deployment, install the webOS CLI separately and choose a configured device from
+`ares-setup-device --list`. Running `mbx xtask deploy DEVICE` builds and installs the package
+using `ares-install` from your PATH.
+
+### Desktop preview and controller
 
 ```sh
-nub run dev           # Vite development server
-nub run format        # Format supported files with oxfmt
-nub run lint          # Lint TypeScript and JavaScript with oxlint
-nub run sync-upstream # Re-fetch the pinned upstream source
+mbx build --locked --workspace
+state=$(mktemp -d)
+target/debug/magic-mapper --preview "$state"
+target/debug/mapperctl --preview "$state" status
+target/debug/mapperctl --preview "$state" remove
 ```
 
-Updating the upstream pin is a deliberate review step: update the commit and checksum, sync it,
-inspect the diff, and repeat the full hardware checks.
+The preview uses a local configuration directory and simulated apps. It logs requested actions
+without sending them to the TV. `mbx xtask test-native` supplies synthetic button events and saves SDL
+captures in `build/preview/`. Use `xvfb-run -a mbx xtask test-native` on headless Linux.
 
-### Browser flow
+Run `mapperctl --help` for the controller commands. Each returns JSON. `configure` takes the full
+button map as base64-encoded JSON. `configure-settings` takes a base64-encoded settings patch. For
+example, this mapping opens Luma with the red button.
 
-Install the optional Python dependency, build the app, and keep the preview server running:
-
-```sh
-python3 -m pip install -r requirements-dev.txt
-nub run build
-nub run preview
+```json
+{ "red": { "function": "launch_app", "inputs": { "app_id": "com.ecklf.luma" } } }
 ```
 
-Run the Playwright flow from another terminal:
+### Compatibility tests
 
-```sh
-nub run test:e2e
-```
+`mbx xtask check` compares the Rust implementation with results recorded from the Python mapper. The
+fixtures in `crates/magic-mapper-core/tests/python-rules.json` cover button codes, validation, app
+conditions and discovery. The two `python-webos*.json` fixtures in `crates/magic-mapper-webos/tests`
+record service calls for all 17 actions on simulated webOS 4 and 10 devices. Each row represents one
+case.
 
-The flow also refreshes the two screenshots in `assets/screenshots/`.
+The reference uses the managed runtime at
+[47b0f2a](https://github.com/afonsojramos/magic-mapper-webos/tree/47b0f2ae66b097b0074e6820dcdbc6a800ed5bd0/runtime)
+and the [pinned upstream revision](native/upstream.json). Review any change to expected behavior
+against those sources before updating the fixtures.
 
 ## Releasing
 
@@ -210,24 +257,23 @@ Releases are managed by [Release Please](https://github.com/googleapis/release-p
 conventional commits on `main`, keeps a release pull request open carrying the next version and a
 generated `CHANGELOG.md`, and tags the release once that pull request is merged.
 
-Tagging then drives the build. CI writes the tag's version into `appinfo.json` and `package.json`,
-builds the IPK, and attaches it to the release along with `repo.json` describing that exact build.
-Versions are never bumped by hand, and nothing is committed back to `main`, so `appinfo.json` in the
-repository is a placeholder that the release build overwrites.
+Release Please tracks the version in `version.txt` and its release manifest. CI passes the
+tag to the packager through `RELEASE_TAG`. The packager writes the version into the IPK,
+package metadata and feed without changing the source `appinfo.json`. CI uploads the IPK,
+manifest, `repo.json` and icon to the release.
 
 ## State and removal
 
 Mappings and runtime state live under `/var/lib/webosbrew/magic-mapper`. The startup hook lives at
 `/var/lib/webosbrew/init.d/z-magic-mapper`. Homebrew runs startup hooks one at a time in name order.
-This hook waits for the mapper and can run through Entware's `/opt/bin/python3`, so its name sorts
-after both Luma's `64-luma-home` Home takeover and Entware's `S99entware` mount script. A hook
-installed under an earlier name (`50-magic-mapper` or `70-magic-mapper`) moves to the new name the
-next time it starts the mapper.
+The hook starts the native controller after Luma's `64-luma-home` hook. Starting the controller
+moves an earlier `50-magic-mapper` or `70-magic-mapper` hook to the current name. The package keeps
+the previous controller entry points so older hooks can start the native mapper on upgrade.
 
 Uninstalling from the app stops the process, releases the exclusive input grab, removes the startup
 hook and state, and asks webOS to remove the application.
 
 ## License
 
-Released under the MIT License. The vendored upstream file retains Andy Fraley's copyright and
-license; wrapper code is copyright Afonso Ramos.
+Released under the [MIT License](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for
+attribution and upstream versions.
