@@ -1,5 +1,10 @@
+mod backup;
+mod rules;
+#[cfg(test)]
+mod rules_tests;
 use crate::bridge::{Reply, Request};
 use magic_mapper_core::{BUTTONS, Config, catalog, code};
+use rules::Scope;
 use serde_json::{Value, json};
 
 pub fn text(v: &Value) -> &str {
@@ -46,6 +51,14 @@ pub fn label(button: &str) -> String {
     }
     .into()
 }
+fn has_webhook_id(url: &str) -> bool {
+    // A query or fragment cannot supply the missing path segment.
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    path.rsplit_once("/api/webhook/").is_some_and(|(_, id)| {
+        !id.trim().is_empty() && !id.starts_with('/') && !id.contains(char::is_whitespace)
+    })
+}
+
 fn action(id: &str) -> &'static Value {
     list(&catalog()["actions"])
         .iter()
@@ -53,6 +66,17 @@ fn action(id: &str) -> &'static Value {
         .unwrap_or(&Value::Null)
 }
 pub fn describe(mapping: &Value) -> String {
+    if rules::gestures(mapping) {
+        return rules::GESTURES
+            .iter()
+            .filter_map(|(key, title, _)| {
+                mapping
+                    .get(key)
+                    .map(|v| format!("{title} · {}", describe(v)))
+            })
+            .collect::<Vec<_>>()
+            .join(" / ");
+    }
     if mapping == "disabled" {
         return "Disabled, default action blocked".into();
     }
@@ -101,6 +125,8 @@ pub fn describe(mapping: &Value) -> String {
 pub enum Op {
     Request(Request),
     Settings,
+    Backup,
+    HomeAssistant,
     Pointer,
     Uninstall,
     Edit(String),
@@ -108,6 +134,14 @@ pub enum Op {
     Pick(&'static str, bool),
     Restore,
     ConfirmReplacement,
+    ConfirmRestore,
+    Gesture(usize),
+    Rules,
+    PickApp,
+    EditRule(usize),
+    AddRule(String),
+    Test,
+    RunTest(Value),
     Categories,
     Category(String),
     Choose(String),
@@ -161,6 +195,8 @@ impl DiscoveryPrompt {
 }
 
 pub struct Panel {
+    scope: Option<Scope>,
+    requires_webhook_id: bool,
     pub eyebrow: String,
     pub title: String,
     pub hint: String,
@@ -171,6 +207,8 @@ pub struct Panel {
 impl Panel {
     fn new(eyebrow: &str, title: &str, hint: &str, rows: Vec<Row>) -> Self {
         Self {
+            scope: None,
+            requires_webhook_id: false,
             eyebrow: eyebrow.to_uppercase(),
             title: title.to_owned(),
             hint: hint.to_owned(),
@@ -380,7 +418,9 @@ impl Model {
             }
             Ok(r) => r,
         };
-        if let Some(status) = reply.get("status") {
+        if !matches!(&request, Request::Test(_))
+            && let Some(status) = reply.get("status")
+        {
             self.status = status.clone();
             self.rebuild();
         }
@@ -422,10 +462,26 @@ impl Model {
                 }
             }
             Request::Apps => {
+                let choosing_rule = matches!(self.selected(), Some(Op::PickApp));
                 let mut rows: Vec<_> = list(&reply["apps"])
                     .iter()
-                    .map(|app| {
-                        Row::new(text(&app["title"]), text(&app["id"]), Op::App(app.clone()))
+                    .filter_map(|app| {
+                        let id = app["id"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty() && *s != "!")?;
+                        let title = app["title"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(id);
+                        Some(Row::new(
+                            title,
+                            id,
+                            if choosing_rule {
+                                Op::AddRule(id.into())
+                            } else {
+                                Op::App(json!({"id":id,"title":title}))
+                            },
+                        ))
                     })
                     .collect();
                 if rows.is_empty() {
@@ -436,9 +492,17 @@ impl Model {
                     ));
                 }
                 self.panels.push(Panel::new(
-                    &label(&self.source),
-                    "Open an app",
-                    "Choose an app installed on this TV.",
+                    &self.context_label(),
+                    if choosing_rule {
+                        "Choose an app"
+                    } else {
+                        "Open an app"
+                    },
+                    if choosing_rule {
+                        "Use the action while this app is open."
+                    } else {
+                        "Choose an app installed on this TV."
+                    },
                     rows,
                 ));
             }
@@ -460,6 +524,15 @@ impl Model {
                 ));
             }
             Request::Uninstall => self.exit = true,
+            Request::Export | Request::Import(_) => self.backup_complete(&request, &reply),
+            Request::Test(_) => {
+                self.toast = if reply["preview"] == true {
+                    "Action validated in preview"
+                } else {
+                    "Test action sent"
+                }
+                .into()
+            }
             Request::Configure(_) => {
                 self.panels.clear();
                 let index = self
@@ -490,18 +563,6 @@ impl Model {
                 }
                 .into();
             }
-        }
-    }
-    fn save(&mut self, binding: Option<Value>) {
-        let mut config = self.status["config"].clone();
-        if let Some(v) = binding {
-            config[&self.source] = v;
-        } else if let Some(m) = config.as_object_mut() {
-            m.remove(&self.source);
-        }
-        match Config::parse(&config) {
-            Ok(_) => self.request(Request::Configure(json!({"key":self.source,"previous":self.status["config"][&self.source],"binding":config[&self.source]}))),
-            Err(e) => self.error = e,
         }
     }
     fn settings(&mut self) {
@@ -553,6 +614,11 @@ impl Model {
                     "Includes Back and alternate IR keys",
                     Op::ListButtons(false),
                 ),
+                Row::new(
+                    "Backup and restore",
+                    "Save or restore your remote settings.",
+                    Op::Backup,
+                ),
                 Row::new("Done", "", Op::Close),
             ]
         };
@@ -563,37 +629,8 @@ impl Model {
             rows,
         ));
     }
-    fn edit(&mut self, key: &str) {
-        self.source = key.to_owned();
-        let binding = &self.status["config"][key];
-        let mut rows = vec![
-            Row::new("Change action", "", Op::Categories),
-            Row::new("Restore default action", "Remove this mapping", Op::Restore),
-        ];
-        let custom = binding.is_array() || binding.get("appId").is_some();
-        if custom {
-            rows[0].op = Op::ConfirmReplacement;
-            for item in binding
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_else(|| std::slice::from_ref(binding))
-            {
-                rows.push(Row::new(describe(item), "", Op::Info));
-            }
-        }
-        self.panels.push(Panel::new(
-            if custom {
-                "Custom configuration"
-            } else {
-                "Remote button"
-            },
-            &label(key),
-            &describe(binding),
-            rows,
-        ));
-    }
-    fn categories(&mut self) {
-        let rows = list(&catalog()["categories"])
+    fn action_choices(&mut self, scope: Scope, extras: bool) {
+        let mut rows: Vec<_> = list(&catalog()["categories"])
             .iter()
             .map(|c| {
                 Row::new(
@@ -603,12 +640,17 @@ impl Model {
                 )
             })
             .collect();
-        self.panels.push(Panel::new(
-            &label(&self.source),
+        if extras {
+            self.extra_rows(&mut rows, &scope, true);
+        }
+        let mut panel = Panel::new(
+            &self.context_for(&scope),
             "What should it do?",
             "Choose a group. Back returns one level.",
             rows,
-        ));
+        );
+        panel.scope = Some(scope);
+        self.panels.push(panel);
     }
     fn buttons(&mut self, target: bool) {
         let mut rows: Vec<_> = BUTTONS
@@ -640,7 +682,7 @@ impl Model {
             self.edit(key);
         } else {
             self.source = key.into();
-            self.categories();
+            self.action_choices(Scope::default(), true);
         }
     }
 
@@ -669,6 +711,13 @@ impl Model {
                 )
             })
             .collect();
+        if id == "automation" {
+            rows.push(Row::new(
+                "Home Assistant",
+                "Send a POST request to a webhook.",
+                Op::HomeAssistant,
+            ));
+        }
         if id == "common" {
             rows.push(Row::new(
                 "Copy a button by name",
@@ -677,7 +726,7 @@ impl Model {
             ));
         }
         self.panels.push(Panel::new(
-            &label(&self.source),
+            &self.context_label(),
             text(&category["title"]),
             text(&category["summary"]),
             rows,
@@ -697,7 +746,7 @@ impl Model {
                 rows.push(Row::new(title, "", Op::Field(field)));
             }
         }
-        let current = &self.status["config"][&self.source];
+        let current = self.current_action().clone();
         if current["function"] == id
             && app
                 .as_ref()
@@ -721,8 +770,13 @@ impl Model {
             text(&definition["title"]).into()
         };
         rows.push(Row::new("Save action", "", Op::Save));
+        rows.push(Row::new(
+            "Test action",
+            "Try it once without saving.",
+            Op::Test,
+        ));
         self.panels.push(Panel::new(
-            &label(&self.source),
+            &self.context_label(),
             &title,
             definition["warning"]
                 .as_str()
@@ -892,6 +946,11 @@ impl Model {
             Op::Request(job) => self.request(job),
             Op::Settings if !self.status.is_null() => self.settings(),
             Op::Settings => self.request(Request::Status),
+            Op::Backup => self.backup(),
+            Op::HomeAssistant => {
+                self.home_assistant();
+                self.panels.last_mut().unwrap().requires_webhook_id = true;
+            }
             Op::Pointer => {
                 let block = self.status["settings"]["block_mouse"] != true;
                 self.panels.push(Panel::new(
@@ -932,28 +991,61 @@ impl Model {
             Op::ListButtons(target) => self.buttons(target),
             Op::Pick(key, target) => self.picked(key, target),
             Op::Edit(key) => self.edit(&key),
+            Op::Gesture(i) => self.edit_gesture(i),
+            Op::Rules => self.app_rules(),
+            Op::PickApp => self.request(Request::Apps),
+            Op::EditRule(i) => self.edit_rule(i),
+            Op::AddRule(id) => self.add_rule(id),
             Op::Restore => self.save(None),
+            Op::ConfirmRestore => self.panels.push(Panel::new(
+                &self.context_label(),
+                "Restore default action?",
+                "This removes all actions and app conditions for this press only.",
+                vec![
+                    Row::new("Cancel", "", Op::Back),
+                    Row::new("Restore default action", "", Op::Restore),
+                ],
+            )),
             Op::ConfirmReplacement => self.panels.push(Panel::new(
-                &label(&self.source),
+                &self.context_label(),
                 "Replace custom rule?",
-                "Saving a new action replaces all actions and app conditions for this button.",
+                "Saving a new action replaces all actions and app conditions for this press only.",
                 vec![
                     Row::new("Cancel", "", Op::Back),
                     Row::new("Change action", "", Op::Categories),
                 ],
             )),
-            Op::Categories => self.categories(),
+            Op::Categories => self.action_choices(self.scope(), false),
             Op::Category(id) => self.category(&id),
             Op::Choose(id) => match text(&action(&id)["editor"]) {
                 "apps" => self.request(Request::Apps),
                 "button" => self.request(Request::Discover { target: true }),
-                "fields" => self.editor(&id, None),
                 _ if id == "disabled" => self.save(Some(json!("disabled"))),
-                _ => self.save(Some(json!({"function":id,"inputs":{}}))),
+                _ => self.editor(&id, None),
             },
             Op::App(app) => self.editor("launch_app", Some(app)),
             Op::Field(field) => self.enter(field),
+            Op::Save | Op::Test
+                if self.panels.last().is_some_and(|p| p.requires_webhook_id)
+                    && !has_webhook_id(text(&self.inputs["url"])) =>
+            {
+                self.error = "Add your webhook ID after /api/webhook/ in the URL.".into();
+            }
             Op::Save => self.save(Some(json!({"function":self.function,"inputs":self.inputs}))),
+            Op::Test => {
+                let value = json!({"function": self.function,"inputs":self.inputs});
+                if let Err(error) = magic_mapper_core::Action::parse(&value) {
+                    self.error = error;
+                    return;
+                }
+                self.panels.push(Panel::new(&self.context_label(), "Run test?",
+                "This runs the action now. It can change TV settings or control other devices. Your mapping stays unchanged.",
+                vec![Row::new("Cancel","",Op::Back),Row::new("Run test","",Op::RunTest(value))]));
+            }
+            Op::RunTest(value) => {
+                self.panels.pop();
+                self.request(Request::Test(value));
+            }
             Op::Back => self.back(),
             Op::Close => self.panels.clear(),
             Op::Info => {}
@@ -1099,6 +1191,7 @@ mod tests {
             let mut m = model(json!({"red":binding}));
             m.select(2);
             m.activate();
+            m.select(1);
             m.activate();
             let panel = m.panels.last().unwrap();
             assert!(panel.hint.contains("replaces"));

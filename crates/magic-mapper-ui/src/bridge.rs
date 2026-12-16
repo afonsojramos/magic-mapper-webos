@@ -14,6 +14,9 @@ pub enum Request {
     Start,
     Stop,
     Configure(Value),
+    Test(Value),
+    Export,
+    Import(String),
     Settings(Value),
     Discover { target: bool },
     Apps,
@@ -57,7 +60,7 @@ fn send(_: &std::path::Path, cmd: &str, arg: &str) -> Reply {
     let response = crate::luna::call_with_timeout(
         "luna://org.webosbrew.hbchannel.service/exec",
         &json!({"command":command}),
-        Duration::from_secs(15),
+        Duration::from_secs(if cmd == "test-action" { 45 } else { 15 }),
     )?;
     parse_homebrew(&response)
 }
@@ -112,6 +115,9 @@ fn request(dir: &std::path::Path, r: &Request) -> Reply {
         Request::Install => call("install", ""),
         Request::Start => call("start", ""),
         Request::Stop => call("stop", ""),
+        Request::Test(v) => call("test-action", &encoded(v)),
+        Request::Export => call("export", ""),
+        Request::Import(digest) => call("import", digest),
         Request::Configure(v) => call("edit-button", &encoded(v)),
         Request::Settings(v) => call("configure-settings", &encoded(v)),
         Request::Apps => call("apps", ""),

@@ -182,6 +182,47 @@ impl Preview<'_> {
             json!({"endpoint":"luna://com.webos.audio/setVolume","payload":{"volume":20}}),
         )?;
         self.catalog()?;
+        let original = self.status()?["config"].clone();
+        let backup = "up,ok,down,down,down,down,down,down,ok,expect=Mapping backup";
+        self.ui(&[backup, "down,ok", HOME])?;
+        let preset = "ok,key=398,down,down,ok,down,down,down,down,down,ok,expect=Home Assistant,ok,text=demo";
+        self.ui(&[
+            preset,
+            DONE,
+            "down,down,down,down,down,ok,expect=Run test?,down,ok,expect=Home Assistant",
+        ])?;
+        check(
+            "test without saving",
+            &self.status()?["config"],
+            original.clone(),
+        )?;
+        self.ui(&[preset, DONE, "down,down,down,down,ok", HOME])?;
+        check(
+            "webhook preset",
+            &self.status()?["config"]["red"]["inputs"],
+            json!({"method":"POST","url":"http://homeassistant.local:8123/api/webhook/demo"}),
+        )?;
+        self.ui(&[
+            "ok,key=398,expect=Red,down,down,ok,expect=What should it do?,ok,ok",
+            HOME,
+        ])?;
+        self.ui(&[
+            "ok,key=398,down,down,down,ok,down,ok,down,down,ok,right,down,down,ok",
+            HOME,
+        ])?;
+        self.ui(&[
+            "ok,key=398,down,down,down,down,ok,expect=App rules",
+            &capture("rules"),
+            "ok,ok,expect=What should it do?,ok,ok",
+            HOME,
+        ])?;
+        let red = &self.status()?["config"]["red"];
+        check("long press", &red["long"], "disabled")?;
+        check("double press", &red["double"]["inputs"]["backlight"], 51)?;
+        check("app rule", &red["short"][0]["appId"], "com.ecklf.luma")?;
+        check("fallback", &red["short"][1]["appId"], "!")?;
+        self.ui(&[backup, "down,down,ok", HOME])?;
+        check("import snapshot", &self.status()?["config"], original)?;
         self.ui(&["up,ok,down,down,down,down,ok,down,ok"])?;
         let state = self.status()?;
         check("uninstall", &state["installed"], false)?;
@@ -225,6 +266,7 @@ impl Preview<'_> {
                 match action["editor"].as_str() {
                     Some("apps") => script.push_str(",ok,down,ok"),
                     Some("button") => script.push_str(",key=207"),
+                    Some("instant") if id != "disabled" => script.push_str(",ok"),
                     Some("instant") => (),
                     Some("fields") => {
                         script.push_str(",expect=");
