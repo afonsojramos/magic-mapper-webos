@@ -56,6 +56,16 @@ impl Filter {
     pub fn waiting(&self) -> bool {
         !self.waiting.is_empty() || !self.ready.is_empty()
     }
+    // A buffered second press can still cancel a single tap, even if the
+    // foreground service takes longer than the remaining double-press window.
+    pub fn timer_limit(&self, now: u64) -> u64 {
+        self.waiting
+            .front()
+            .map(|p| p.events[0].1)
+            .into_iter()
+            .chain(self.ready.front().map(|event| event.1))
+            .fold(now, u64::min)
+    }
     pub fn defer(
         &mut self,
         event: Event,
@@ -77,7 +87,7 @@ impl Filter {
             }
             return true;
         }
-        if !engine.requires_app(key, event.value()) {
+        if !engine.requires_app_at(key, event.value(), time) {
             return false;
         }
         let (reply, rx) = mpsc::channel();

@@ -62,6 +62,7 @@ type Job<'a> = (Instant, Effect, Option<LaunchTicket<'a>>);
 #[derive(Debug, PartialEq)]
 enum Worker {
     Ordinary,
+    Replay,
     Network,
     Luma,
 }
@@ -70,6 +71,11 @@ fn worker(major: u32, effect: &Effect) -> Worker {
     let Effect::Launch(list) = effect else {
         return Worker::Ordinary;
     };
+    // A long-only mapping replays short taps. Slow Luna requests must
+    // never consume the queue or time budget of ordinary navigation.
+    if list.len() == 1 && list[0].function() == "press_button" {
+        return Worker::Replay;
+    }
     if major == 10
         && list.len() == 1
         && list[0].function() == "launch_app"
@@ -92,7 +98,8 @@ fn worker(major: u32, effect: &Effect) -> Worker {
 struct Updates {
     state: Mutex<[Option<Value>; 2]>,
     skipped: AtomicUsize,
-    button: Mutex<Option<(u16, bool)>>,
+    button: Mutex<Option<(Source, u16, bool)>>,
+    action: Mutex<Option<(&'static str, bool)>>,
 }
 
 impl Updates {
@@ -134,12 +141,19 @@ impl Updates {
             }
             if Instant::now() >= next_log {
                 let latest = self.button.lock().unwrap().take();
-                if let Some((code, pass)) = latest {
+                let completed = self.action.lock().unwrap().take();
+                if let Some((source, code, pass)) = latest {
                     let key = name(code)
                         .map(str::to_owned)
                         .unwrap_or_else(|| code.to_string());
                     let mode = if pass { "unchanged" } else { "captured" };
-                    log(store, &format!("Button {key} {mode}"));
+                    log(store, &format!("{source:?} {code} {key} {mode}"));
+                }
+                if let Some((function, success)) = completed {
+                    let result = if success { "completed" } else { "failed" };
+                    log(store, &format!("Action {function} {result}"));
+                }
+                if latest.is_some() || completed.is_some() {
                     next_log = Instant::now() + Duration::from_millis(250);
                 }
             }
@@ -184,9 +198,9 @@ fn actions(tv: &Tv, store: &Store, rx: mpsc::Receiver<Job>, updates: &Updates) {
                     if tv.cancelled() {
                         return;
                     }
-                    if execute(tv, &action).is_err() {
-                        failed = true;
-                    }
+                    let success = execute(tv, &action).is_ok();
+                    *updates.action.lock().unwrap() = Some((action.function(), success));
+                    failed |= !success;
                 }
                 failed
             }
@@ -272,6 +286,7 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv) -> Result<()> {
     let mut foreground = None;
     let updates = Updates::default();
     let (tx, rx) = mpsc::sync_channel(16);
+    let (replay, replay_rx) = mpsc::sync_channel(16);
     let (ask, queries) = mpsc::sync_channel(4);
     let mut filter = foreground::Filter::default();
     let luma_pending = AtomicBool::new(false);
@@ -283,9 +298,34 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv) -> Result<()> {
         scope.spawn(|| updates.persist(store, tv));
         scope.spawn(|| foreground::worker(tv, store.preview, queries));
         scope.spawn(|| actions(tv, store, rx, &updates));
+        scope.spawn(|| actions(tv, store, replay_rx, &updates));
         scope.spawn(|| actions(tv, store, network_rx, &updates));
         scope.spawn(|| actions(tv, store, luma_rx, &updates));
         let result = (|| -> Result<()> {
+            let enqueue = |effect: Effect| -> Result<()> {
+                let (lane, ticket) = match worker(tv.major(), &effect) {
+                    Worker::Replay => (&replay, None),
+                    Worker::Ordinary => (&tx, None),
+                    Worker::Network => (&network, None),
+                    Worker::Luma => {
+                        let Some(ticket) = LaunchTicket::acquire(&luma_pending) else {
+                            return Ok(());
+                        };
+                        (&luma, Some(ticket))
+                    }
+                };
+                match lane.try_send((Instant::now(), effect, ticket)) {
+                    Err(TrySendError::Disconnected(_)) => {
+                        return Err("Action worker stopped".into());
+                    }
+                    Err(TrySendError::Full(_)) => {
+                        updates.skipped.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(()) => (),
+                }
+
+                Ok(())
+            };
             let mut devices = if store.preview {
                 None
             } else {
@@ -345,6 +385,10 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv) -> Result<()> {
                     }
                 }
                 engine.tick(time);
+                let limit = filter.timer_limit(resolved.as_ref().map_or(time, |event| event.1));
+                while let Some(effect) = engine.take_due(limit) {
+                    enqueue(effect)?;
+                }
                 if let Some(result) = engine.take_result() {
                     updates.publish(1, discovery_result(result, &request));
                 }
@@ -376,7 +420,10 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv) -> Result<()> {
                     let wait = if filter.waiting() { 5 } else { 40 };
                     match d.read(Duration::from_millis(wait)) {
                         Err(_) => {
-                            filter = foreground::Filter::default();
+                            for source in [Source::Bluetooth, Source::Infrared] {
+                                filter.detach(source);
+                                engine.detach(source, time);
+                            }
                             devices = None;
                             retry = Instant::now() + Duration::from_secs(1);
                             refresh = Instant::now();
@@ -393,10 +440,6 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv) -> Result<()> {
                     }
                 } else if !store.preview {
                     if Instant::now() >= retry {
-                        for source in [Source::Bluetooth, Source::Infrared] {
-                            filter.detach(source);
-                            engine.detach(source, time);
-                        }
                         devices = Devices::connect(tv.major(), inputs).ok();
                         retry = Instant::now() + Duration::from_secs(1);
                         if let Some(d) = devices.as_ref() {
@@ -434,7 +477,7 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv) -> Result<()> {
                 };
                 if event.kind() == 1 && event.value() == 1 {
                     *updates.button.lock().unwrap() =
-                        Some((event.code(), matches!(effect, Effect::Pass)));
+                        Some((event.source, event.code(), matches!(effect, Effect::Pass)));
                 }
                 match effect {
                     Effect::Pass => {
@@ -443,40 +486,23 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv) -> Result<()> {
                             // Its original report was already forwarded while Luna was busy.
                             (delayed && d.forward(Event{source:event.source,bytes:[0;16]}).is_err()))
                         {
-                            filter = foreground::Filter::default();
+                            for source in [Source::Bluetooth, Source::Infrared] {
+                                filter.detach(source);
+                                engine.detach(source, time);
+                            }
                             devices = None;
                             retry = Instant::now() + Duration::from_secs(1);
                             refresh = Instant::now();
                         }
                     }
                     Effect::Suppress => {}
-                    _ => {
-                        let (lane, ticket) = match worker(tv.major(), &effect) {
-                            Worker::Ordinary => (&tx, None),
-                            Worker::Network => (&network, None),
-                            Worker::Luma => {
-                                let Some(ticket) = LaunchTicket::acquire(&luma_pending) else {
-                                    continue;
-                                };
-                                (&luma, Some(ticket))
-                            }
-                        };
-                        match lane.try_send((Instant::now(), effect, ticket)) {
-                            Err(TrySendError::Disconnected(_)) => {
-                                return Err("Action worker stopped".into());
-                            }
-                            Err(TrySendError::Full(_)) => {
-                                updates.skipped.fetch_add(1, Ordering::Relaxed);
-                            }
-                            Ok(()) => (),
-                        }
-                    }
+                    other => enqueue(other)?,
                 }
             }
             Ok(())
         })();
         tv.stop();
-        drop((tx, network, luma, ask));
+        drop((tx, replay, network, luma, ask));
         result
     })
 }
@@ -539,4 +565,21 @@ fn rapid_luma_launch_isolated_and_coalesced_until_completion() {
     }
     drop(ticket);
     assert!(LaunchTicket::acquire(&pending).is_some());
+}
+
+#[test]
+fn default_taps_do_not_wait_for_ordinary_actions() {
+    use magic_mapper_webos::core::{Key, Settings};
+    let config =
+        Config::parse(&json!({"ok":{"long":"disabled"},"red":{"function":"show_display_info"}}))
+            .unwrap();
+    let mut engine = Engine::new(config, Settings::default());
+    let mut tap = |code| {
+        let key = Key(Source::Bluetooth, code);
+        assert_eq!(engine.key(key, 1, 1, None), Effect::Suppress);
+        engine.key(key, 0, 20, None)
+    };
+    let display = tap(398);
+    let replay = tap(28);
+    assert_ne!(worker(10, &display), worker(10, &replay));
 }

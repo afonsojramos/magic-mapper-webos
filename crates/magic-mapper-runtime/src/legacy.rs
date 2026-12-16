@@ -130,3 +130,35 @@ fn only_the_upstream_restart_loop_matches() {
         assert_eq!(supervisor(cmd.as_bytes(), hook), matched);
     }
 }
+
+/// Report process matches separately from startup files and session markers.
+/// A leftover hook or marker alone does not establish ownership of a device.
+pub fn diagnostics(store: &Store) -> Result<serde_json::Value> {
+    let mut python = false;
+    let mut managed = false;
+    let mut supervising = false;
+    let hook = store.hooks.join("start_magic_mapper");
+    let marker = if store.preview {
+        store.path("inputhook")
+    } else {
+        for entry in fs::read_dir("/proc")?.flatten() {
+            if entry.file_name().to_string_lossy().parse::<u32>().is_ok()
+                && let Ok(cmd) = fs::read(entry.path().join("cmdline"))
+            {
+                python |= matches(&cmd, true);
+                managed |= matches(&cmd, false);
+                supervising |= supervisor(&cmd, &hook);
+            }
+        }
+        "/tmp/inputhook".into()
+    };
+    Ok(serde_json::json!({
+        "pythonRunning":python,
+        "managedPythonRunning":managed,
+        "supervisorRunning":supervising,
+        "pythonHook":store.owns_legacy_hook()?,
+        "inputHookMarker":marker.try_exists()?,
+        "inputHookStartup":store.hooks.join("inputhook").try_exists()?,
+        "lumaShortcutHook":store.hooks.join("66-luma-shortcut").try_exists()?
+    }))
+}

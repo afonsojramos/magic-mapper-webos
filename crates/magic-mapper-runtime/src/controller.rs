@@ -2,7 +2,7 @@ use crate::{Result, Value, json, store::*};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use magic_mapper_webos::{
     Services, Tv,
-    core::{Config, Settings, code},
+    core::{Action, Config, Settings, code},
 };
 use std::{
     fs,
@@ -127,6 +127,11 @@ fn start(store: &Store) -> Result<bool> {
             && state["pid"] == child.id()
             && active(store)?
         {
+            // setsid detaches the terminal, but a long-lived launcher still
+            // owns this child and must wait for it after shutdown.
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
             return Ok(true);
         }
         thread::sleep(Duration::from_millis(40));
@@ -145,6 +150,7 @@ fn configure(store: &Store, file: &str, next: &Value) -> Result<()> {
     if old.as_ref() == Some(next) && active(store)? {
         return Ok(());
     }
+    store.check_runtime()?;
     let running = stop(store)?;
     if let Err(e) = store.save(file, next).and_then(|_| start(store)) {
         if let Some(previous) = old {
@@ -160,8 +166,8 @@ fn configure(store: &Store, file: &str, next: &Value) -> Result<()> {
     Ok(())
 }
 
-// Only the exact tagged action belongs to Luma. A manually selected Luma
-// app, a sequence, or a binding edited in Magic Mapper remains user-owned.
+// Only the exact tagged short press belongs to Luma. Other gestures,
+// app-specific actions and sequences remain user-owned.
 fn luma_shortcut(store: &Store, value: Option<&str>) -> Result<Value> {
     const BUTTONS: &[&str] = &[
         "red",
@@ -182,10 +188,10 @@ fn luma_shortcut(store: &Store, value: Option<&str>) -> Result<Value> {
     let action = json!({"function":"launch_app","inputs":{"app_id":"com.ecklf.luma","app_title":"Luma (remote shortcut)"}});
     let mut config = store.config()?;
     let map = config.as_object_mut().ok_or("Invalid configuration")?;
-    let mut owned = BUTTONS
-        .iter()
-        .copied()
-        .filter(|key| map.get(*key) == Some(&action));
+    let mut owned = BUTTONS.iter().copied().filter(|key| {
+        map.get(*key)
+            .is_some_and(|binding| binding == &action || binding.get("short") == Some(&action))
+    });
     let current = owned.next();
     if owned.next().is_some() {
         return Ok(json!({"button":"conflict"}));
@@ -200,16 +206,31 @@ fn luma_shortcut(store: &Store, value: Option<&str>) -> Result<Value> {
     if button != "off" && !BUTTONS.contains(&button) {
         return Err("Invalid shortcut".into());
     }
-    if button != "off" && map.contains_key(button) && current != Some(button) {
-        return Ok(json!({"button":"conflict"}));
+    if button == current.unwrap_or("off") {
+        return Ok(json!({"button":button}));
+    }
+    let has_siblings =
+        |binding: &Value| binding.get("long").is_some() || binding.get("double").is_some();
+    if button != "off" {
+        if let Some(binding) = map.get_mut(button) {
+            if binding.get("short").is_some() || !has_siblings(binding) {
+                return Ok(json!({"button":"conflict"}));
+            }
+            binding["short"] = action;
+        } else {
+            map.insert(button.to_owned(), action);
+        }
     }
     if let Some(old) = current {
-        map.remove(old);
-    } else if button == "off" {
-        return Ok(json!({"button":"off"}));
-    }
-    if button != "off" {
-        map.insert(button.to_owned(), action);
+        if let Some(gestures) = map
+            .get_mut(old)
+            .filter(|b| has_siblings(b))
+            .and_then(Value::as_object_mut)
+        {
+            gestures.remove("short");
+        } else {
+            map.remove(old);
+        }
     }
     Config::parse(&config)?;
     if running {
@@ -254,6 +275,7 @@ fn cleanup(store: &Store) -> Result<()> {
     }
     for name in [
         CONFIG,
+        BACKUP,
         SETTINGS,
         STATUS,
         LOG,
@@ -266,6 +288,57 @@ fn cleanup(store: &Store) -> Result<()> {
         remove(&store.path(name))?;
     }
     Ok(())
+}
+
+const BACKUP: &str = "mappings.json";
+
+fn import_mappings(store: &Store, expected: Option<&str>) -> Result<Value> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(expected) = expected
+        && digest(&store.config()?) != expected
+    {
+        return Ok(json!({"stale":true, "status":status(store)?}));
+    }
+    // A manually transferred file can be a symlink, pipe or oversized document.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(store.path(BACKUP))
+        .map_err(|_| "Place mappings.json in the mapper data folder first.")?;
+    if !file.metadata()?.is_file() {
+        return Err("Expected a regular mappings.json file.".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("Backup exceeds 1 MiB.".into());
+    }
+    let next: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid mappings.json file.")?;
+    Config::parse(&next)?;
+    if active(store)? {
+        configure(store, CONFIG, &next)?;
+    } else {
+        store.save(CONFIG, &next)?;
+    }
+    Ok(json!({"status":status(store)?}))
+}
+
+pub(crate) fn test_action(store: &Store, value: &Value) -> Result<Value> {
+    let action = Action::parse(value)?;
+    if !store.preview {
+        magic_mapper_webos::execute(&Tv::detect(Default::default())?, &action)?;
+    }
+    Ok(json!({"preview":store.preview}))
+}
+
+// Another thread can fork while we hold a flock. Closing our descriptor
+// alone would leave the lock held until that child reaches exec.
+struct Transaction(fs::File);
+
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
@@ -291,6 +364,12 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
                 .is_ok();
         return Ok(json!({"capabilities":{"piccap":piccap}}));
     }
+    if cmd == "test-action" {
+        return test_action(store, &decode(value)?);
+    }
+    if cmd == "diagnose" {
+        return Ok(json!({"diagnostics": crate::legacy::diagnostics(store)?}));
+    }
     if cmd == "logs" {
         let mut bytes = vec![];
         if let Ok(mut log) = fs::File::open(store.path(LOG)) {
@@ -306,9 +385,17 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
     let lock = fs::File::open(&store.dir)?;
     lock.try_lock()
         .map_err(|_| "Another Magic Mapper operation is in progress")?;
+    let _transaction = Transaction(lock);
     match cmd {
+        "export" => {
+            let config = store.config()?;
+            store.save(BACKUP, &config)?;
+            return Ok(json!({"file":BACKUP,"count":config.as_object().unwrap().len()}));
+        }
+        "import" => return import_mappings(store, value),
         "luma-shortcut" => return luma_shortcut(store, value),
         "install" => {
+            store.check_runtime()?;
             if store.hooks.join("66-luma-shortcut").try_exists()? {
                 return Err(
                     "Turn off the remote shortcut in Luma Settings before setting up Magic Mapper"
@@ -333,6 +420,7 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
             reply["started"] = json!(start(store)?);
         }
         "start" | "restart" => {
+            store.check_runtime()?;
             if store.installed()? {
                 store.hook()?;
             }
@@ -418,4 +506,16 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
     reply["status"] = status(store)?;
     reply["pid"] = reply["status"]["pid"].clone();
     Ok(reply)
+}
+
+#[test]
+fn transaction_releases_lock_even_with_inherited_descriptor() {
+    // try_clone shares the same open file description, just like fork.
+    let directory = std::env::current_dir().unwrap();
+    let file = fs::File::open(&directory).unwrap();
+    file.try_lock().unwrap();
+    let inherited = file.try_clone().unwrap();
+    drop(Transaction(file));
+    fs::File::open(directory).unwrap().try_lock().unwrap();
+    drop(inherited);
 }

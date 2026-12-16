@@ -14,7 +14,7 @@ fn run() -> Result<Value> {
     let cmd = args.next().ok_or("Missing command")?;
     if cmd == "--help" {
         return Ok(
-            json!({"commands":"[--preview DIR] install | luma-shortcut BUTTON|status|off | status | start | stop | restart | edit-button BASE64 | configure BASE64 | configure-settings BASE64 | discover ID | discovery-result ID | apps | capabilities | logs | remove | uninstall"}),
+            json!({"commands":"[--preview DIR] install | luma-shortcut BUTTON|status|off | status | start | stop | restart | edit-button BASE64 | test-action BASE64 | export | import [DIGEST] | configure BASE64 | configure-settings BASE64 | discover ID | discovery-result ID | apps | capabilities | diagnose | logs | remove | uninstall"}),
         );
     }
     let value = args.next();
