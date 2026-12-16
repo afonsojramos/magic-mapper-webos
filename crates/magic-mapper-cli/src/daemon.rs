@@ -1,0 +1,530 @@
+use crate::{Result, Value, foreground, json, store::*};
+use magic_mapper_webos::{
+    Services, Tv,
+    core::{Config, Discovery, Effect, Engine, Source, name},
+    execute,
+    input::{Devices, Event, Inputs, Readout},
+    toast,
+};
+use std::{
+    fs,
+    io::{self, Write},
+    os::unix::net::UnixDatagram,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::{self, TrySendError},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+static STOP: AtomicBool = AtomicBool::new(false);
+extern "C" fn stop(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn log(store: &Store, message: &str) {
+    let path = store.path(LOG);
+    if fs::metadata(&path).is_ok_and(|m| m.len() >= 65536) {
+        let _ = remove(&path);
+    }
+    if let Ok(mut file) = fs::OpenOptions::new().append(true).create(true).open(path) {
+        let _ = writeln!(file, "{} {}", now(), message);
+    }
+}
+
+// Keep a single plain Luma request outstanding, including the time spent
+// waiting for SAM. Dropping a stale or unsent job also frees its slot.
+struct LaunchTicket<'a>(&'a AtomicBool);
+
+impl Drop for LaunchTicket<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+impl<'a> LaunchTicket<'a> {
+    fn acquire(pending: &'a AtomicBool) -> Option<Self> {
+        (!pending.swap(true, Ordering::Relaxed)).then(|| Self(pending))
+    }
+}
+
+type Job<'a> = (Instant, Effect, Option<LaunchTicket<'a>>);
+
+#[derive(Debug, PartialEq)]
+enum Worker {
+    Ordinary,
+    Network,
+    Luma,
+}
+
+fn worker(major: u32, effect: &Effect) -> Worker {
+    let Effect::Launch(list) = effect else {
+        return Worker::Ordinary;
+    };
+    if major == 10
+        && list.len() == 1
+        && list[0].function() == "launch_app"
+        && list[0].inputs()["app_id"] == "com.ecklf.luma"
+        && list[0].inputs()["params"]
+            .as_object()
+            .is_none_or(|p| p.is_empty())
+    {
+        Worker::Luma
+    } else if list
+        .iter()
+        .any(|a| matches!(a.function(), "curl" | "send_tcp_command"))
+    {
+        Worker::Network
+    } else {
+        Worker::Ordinary
+    }
+}
+#[derive(Default)]
+struct Updates {
+    state: Mutex<[Option<Value>; 2]>,
+    skipped: AtomicUsize,
+    button: Mutex<Option<(u16, bool)>>,
+}
+
+impl Updates {
+    fn publish(&self, index: usize, value: Value) {
+        self.state.lock().unwrap()[index] = Some(value);
+    }
+
+    fn flush(&self, store: &Store) -> bool {
+        // Take the snapshots before touching storage. Slow writes may skip
+        // intermediate phases, but never block the input reader.
+        let batch = std::mem::take(&mut *self.state.lock().unwrap());
+        let mut ok = true;
+        for (i, value) in batch.into_iter().enumerate() {
+            if let Some(value) = value
+                && store.save([STATUS, RESULT][i], &value).is_err()
+            {
+                self.state.lock().unwrap()[i].get_or_insert(value);
+                ok = false;
+            }
+        }
+        ok
+    }
+    fn persist(&self, store: &Store, tv: &Tv) {
+        let mut failed = false;
+        let mut previous = 0;
+        let installed = std::env::current_exe().ok();
+        let mut check_install = Instant::now();
+        let mut next_log = Instant::now();
+        while !tv.cancelled() {
+            if Instant::now() >= check_install {
+                if installed
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.try_exists(), Ok(false)))
+                {
+                    STOP.store(true, Ordering::Relaxed);
+                    break;
+                }
+                check_install = Instant::now() + Duration::from_secs(2);
+            }
+            if Instant::now() >= next_log {
+                let latest = self.button.lock().unwrap().take();
+                if let Some((code, pass)) = latest {
+                    let key = name(code)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| code.to_string());
+                    let mode = if pass { "unchanged" } else { "captured" };
+                    log(store, &format!("Button {key} {mode}"));
+                    next_log = Instant::now() + Duration::from_millis(250);
+                }
+            }
+            let error = !self.flush(store);
+            if error && !failed {
+                log(store, "Cannot save mapper status. Retrying.");
+            }
+            failed = error;
+            let count = self.skipped.load(Ordering::Relaxed);
+            if count != previous {
+                log(store, "Skipped delayed actions while busy. Try again.");
+                previous = count;
+                thread::sleep(Duration::from_millis(500));
+            }
+            thread::sleep(Duration::from_millis(if error { 500 } else { 30 }));
+        }
+    }
+}
+
+fn actions(tv: &Tv, store: &Store, rx: mpsc::Receiver<Job>, updates: &Updates) {
+    let mut failed = false;
+    while let Ok((queued, effect, _ticket)) = rx.recv() {
+        if tv.cancelled() {
+            break;
+        }
+        if queued.elapsed() > Duration::from_secs(1) {
+            updates.skipped.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
+        if store.preview {
+            if let Effect::Launch(actions) = effect {
+                for action in actions {
+                    log(store, &format!("Preview: {}", action.function()));
+                }
+            }
+            continue;
+        }
+        let error = match effect {
+            Effect::Launch(actions) => {
+                let mut failed = false;
+                for action in actions {
+                    if tv.cancelled() {
+                        return;
+                    }
+                    if execute(tv, &action).is_err() {
+                        failed = true;
+                    }
+                }
+                failed
+            }
+            Effect::LongPress(key) => toast(
+                tv,
+                &format!(
+                    "Long press disabled for {}",
+                    name(key).unwrap_or("this button")
+                ),
+            )
+            .is_err(),
+            _ => false,
+        };
+        if error && !failed {
+            log(store, "An action failed. Check the target app or device.");
+        }
+        failed = error;
+    }
+}
+
+fn discovery_result(result: Discovery, id: &str) -> Value {
+    let mut v = match result {
+        Discovery::Found(key) => {
+            json!({"ok":true,"code":key.1,"button":name(key.1).map(str::to_owned).unwrap_or_else(||format!("code_{}",key.1))})
+        }
+        Discovery::Cancelled => json!({"ok":false,"error":"cancelled"}),
+        Discovery::Timeout => json!({"ok":false,"error":"timeout"}),
+    };
+    v["requestId"] = json!(id);
+    v["completedAt"] = json!(now());
+    v
+}
+
+fn control(socket: &UnixDatagram) -> io::Result<Option<String>> {
+    let mut buf = [0; 160];
+    match socket.recv(&mut buf) {
+        Ok(n) => Ok(std::str::from_utf8(&buf[..n]).ok().map(str::to_owned)),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn input_error(error: magic_mapper_webos::Error) -> Box<dyn std::error::Error> {
+    match error {
+        magic_mapper_webos::Error::Io(io::ErrorKind::ResourceBusy) => {
+            "Remote in use. Stop the other button mapper, then try again.".into()
+        }
+        other => other.into(),
+    }
+}
+
+#[test]
+fn busy_remote_explains_how_to_release_it() {
+    use magic_mapper_webos::Error;
+    assert!(
+        input_error(Error::Io(io::ErrorKind::ResourceBusy))
+            .to_string()
+            .contains("Stop the other button mapper")
+    );
+    let denied = Error::Io(io::ErrorKind::PermissionDenied);
+    assert_eq!(input_error(denied).to_string(), denied.to_string());
+}
+
+fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv) -> Result<()> {
+    let value = store.config()?;
+    let settings = store.settings()?;
+    let mut engine = Engine::new(Config::parse(&value)?, settings);
+    let inputs = Inputs::from(settings);
+    let mut foreground = None;
+    let updates = Updates::default();
+    let (tx, rx) = mpsc::sync_channel(16);
+    let (ask, queries) = mpsc::sync_channel(4);
+    let mut filter = foreground::Filter::default();
+    let luma_pending = AtomicBool::new(false);
+    let (luma, luma_rx) = mpsc::sync_channel(1);
+    let (network, network_rx) = mpsc::sync_channel(4);
+    // Keep TV controls responsive during webhooks. A sequence always
+    // stays on one worker so its actions retain configuration order.
+    thread::scope(|scope| {
+        scope.spawn(|| updates.persist(store, tv));
+        scope.spawn(|| foreground::worker(tv, store.preview, queries));
+        scope.spawn(|| actions(tv, store, rx, &updates));
+        scope.spawn(|| actions(tv, store, network_rx, &updates));
+        scope.spawn(|| actions(tv, store, luma_rx, &updates));
+        let result = (|| -> Result<()> {
+            let mut devices = if store.preview {
+                None
+            } else {
+                Some(Devices::connect(tv.major(), inputs).map_err(input_error)?)
+            };
+            let metadata: Value =
+                serde_json::from_str(include_str!("../../../native/upstream.json"))?;
+            let mut state = json!({"pid":std::process::id(),"active":true,"exclusive":true,"version":env!("CARGO_PKG_VERSION"),
+        "upstreamVersion":metadata["version"],"upstreamCommit":metadata["commit"],"configDigest":digest(&value),
+        "inputDevice":devices.as_ref().and_then(|d|d.path(Source::Bluetooth)),
+        "outputDevice":devices.as_ref().and_then(Devices::output_path)});
+            let mut request = String::new();
+            let start = Instant::now();
+            let mut refresh = start;
+            let mut phase = engine.phase();
+            let mut retry = start;
+
+            while !STOP.load(Ordering::Relaxed) {
+                let time = start.elapsed().as_millis() as u64;
+                let mut pending = None;
+                let resolved = filter.poll();
+                // Preview keys share the control socket. Leave the next datagram
+                // queued while replaying a resolved key, just as evdev does.
+                if (!store.preview || resolved.is_none())
+                    && let Some(cmd) = control(socket)?
+                {
+                    if cmd == "stop" {
+                        break;
+                    }
+                    if let Some(id) = cmd.strip_prefix("discover ")
+                        && id != request
+                    {
+                        request = id.to_owned();
+                        engine.discover(time, 12000);
+                    }
+                    if store.preview {
+                        if let Some(args) = cmd.strip_prefix("key ") {
+                            let mut parts = args.split_whitespace();
+                            if let (Some(key), Some(value)) = (
+                                parts.next().and_then(|n| n.parse().ok()),
+                                parts.next().and_then(|n| n.parse().ok()),
+                            ) {
+                                pending = Some(Event {
+                                    source: Source::Bluetooth,
+                                    bytes: magic_mapper_webos::input::key_event(key, value),
+                                });
+                            }
+                        }
+                        if let Some(id) = cmd.strip_prefix("foreground ") {
+                            foreground = Some(id.to_owned());
+                        }
+                    }
+                }
+                engine.tick(time);
+                if let Some(result) = engine.take_result() {
+                    updates.publish(1, discovery_result(result, &request));
+                }
+                if Instant::now() >= refresh || phase != engine.phase() {
+                    if let Some(d) = devices.as_mut() {
+                        if Instant::now() >= refresh {
+                            let _ = d.reconnect_ir(inputs.infrared);
+                        }
+                        state["irInputDevice"] = json!(d.path(Source::Infrared));
+                        state["outputDevice"] = json!(d.output_path());
+                    } else if store.preview && settings.ir_input_enabled {
+                        state["irInputDevice"] = json!("preview");
+                    } else {
+                        for field in ["inputDevice", "outputDevice", "irInputDevice"] {
+                            state[field] = Value::Null;
+                        }
+                    }
+                    phase = engine.phase();
+                    state["discovery"] = json!({"requestId":request,"phase":phase});
+                    state["updatedAt"] = json!(now());
+                    state["active"] = json!(store.preview || devices.is_some());
+                    state["skippedActions"] = json!(updates.skipped.load(Ordering::Relaxed));
+                    updates.publish(0, state.clone());
+                    refresh = Instant::now() + Duration::from_secs(2);
+                }
+                let event = if let Some((event, _, _)) = &resolved {
+                    *event
+                } else if let Some(d) = devices.as_mut() {
+                    let wait = if filter.waiting() { 5 } else { 40 };
+                    match d.read(Duration::from_millis(wait)) {
+                        Err(_) => {
+                            filter = foreground::Filter::default();
+                            devices = None;
+                            retry = Instant::now() + Duration::from_secs(1);
+                            refresh = Instant::now();
+                            continue;
+                        }
+                        Ok(Readout::Event(event)) => event,
+                        Ok(Readout::Idle) => continue,
+                        Ok(Readout::Detached(source)) => {
+                            filter.detach(source);
+                            engine.detach(source, time);
+                            refresh = Instant::now();
+                            continue;
+                        }
+                    }
+                } else if !store.preview {
+                    if Instant::now() >= retry {
+                        for source in [Source::Bluetooth, Source::Infrared] {
+                            filter.detach(source);
+                            engine.detach(source, time);
+                        }
+                        devices = Devices::connect(tv.major(), inputs).ok();
+                        retry = Instant::now() + Duration::from_secs(1);
+                        if let Some(d) = devices.as_ref() {
+                            state["inputDevice"] = json!(d.path(Source::Bluetooth));
+                            state["outputDevice"] = json!(d.output_path());
+                            refresh = Instant::now();
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(40));
+                    continue;
+                } else if let Some(event) = pending.take() {
+                    event
+                } else {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                if event.kind() == 0 && event.code() == 3 {
+                    filter.detach(event.source);
+                    engine.detach(event.source, time);
+                    continue;
+                }
+                let delayed = resolved.is_some();
+                let effect = if let Some(key) = event.key() {
+                    let pressed_at = start.elapsed().as_millis() as u64;
+                    if let Some((_, time, app)) = resolved {
+                        engine.key(key, event.value(), time, app.as_deref())
+                    } else if filter.defer(event, pressed_at, &engine, &ask, foreground.as_deref())
+                    {
+                        continue;
+                    } else {
+                        engine.key(key, event.value(), pressed_at, None)
+                    }
+                } else {
+                    Effect::Pass
+                };
+                if event.kind() == 1 && event.value() == 1 {
+                    *updates.button.lock().unwrap() =
+                        Some((event.code(), matches!(effect, Effect::Pass)));
+                }
+                match effect {
+                    Effect::Pass => {
+                        if let Some(d) = devices.as_mut()
+                            && (d.forward(event).is_err() ||
+                            // Its original report was already forwarded while Luna was busy.
+                            (delayed && d.forward(Event{source:event.source,bytes:[0;16]}).is_err()))
+                        {
+                            filter = foreground::Filter::default();
+                            devices = None;
+                            retry = Instant::now() + Duration::from_secs(1);
+                            refresh = Instant::now();
+                        }
+                    }
+                    Effect::Suppress => {}
+                    _ => {
+                        let (lane, ticket) = match worker(tv.major(), &effect) {
+                            Worker::Ordinary => (&tx, None),
+                            Worker::Network => (&network, None),
+                            Worker::Luma => {
+                                let Some(ticket) = LaunchTicket::acquire(&luma_pending) else {
+                                    continue;
+                                };
+                                (&luma, Some(ticket))
+                            }
+                        };
+                        match lane.try_send((Instant::now(), effect, ticket)) {
+                            Err(TrySendError::Disconnected(_)) => {
+                                return Err("Action worker stopped".into());
+                            }
+                            Err(TrySendError::Full(_)) => {
+                                updates.skipped.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Ok(()) => (),
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })();
+        tv.stop();
+        drop((tx, network, luma, ask));
+        result
+    })
+}
+
+pub fn run(store: &Store) -> Result<Value> {
+    use std::os::unix::fs::PermissionsExt;
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(store.path("daemon.lock"))?;
+    lock.try_lock().map_err(|_| "Mapper is already running")?;
+    // SAFETY: this handler only stores to a lock-free atomic flag.
+    unsafe {
+        libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, stop as *const () as libc::sighandler_t);
+    }
+    // Request IDs belong to one daemon session. Discard its predecessor's
+    // last reply before accepting a new discovery using the same ID.
+    remove(&store.path(RESULT))?;
+    let path = store.path(SOCKET);
+    remove(&path)?;
+    let socket = UnixDatagram::bind(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    socket.set_nonblocking(true)?;
+    let tv = if store.preview {
+        Tv::new(10, Default::default())
+    } else {
+        Tv::detect(Default::default())?
+    };
+    log(store, "Starting Magic Mapper");
+    let result = serve(store, &socket, &tv);
+    let error = result.err().map(|e| e.to_string());
+    log(store, error.as_deref().unwrap_or("Stopped Magic Mapper"));
+    let status = json!({"active":false,"pid":null,"error":error,"updatedAt":now()});
+    store.save(STATUS, &status)?;
+    remove(&path)?;
+    if let Some(error) = error {
+        return Err(error.into());
+    }
+    Ok(status)
+}
+
+#[test]
+fn rapid_luma_launch_isolated_and_coalesced_until_completion() {
+    use magic_mapper_webos::core::Action;
+    let launch =
+        |inputs: Value| Action::parse(&json!({"function":"launch_app","inputs":inputs})).unwrap();
+    let plain = launch(json!({"app_id":"com.ecklf.luma"}));
+    let regular = launch(json!({"app_id":"other"}));
+    let deep = launch(json!({"app_id":"com.ecklf.luma","params":{"key":"value"}}));
+    let pending = AtomicBool::new(false);
+    let ticket = LaunchTicket::acquire(&pending).unwrap();
+    let effect = Effect::Launch(vec![plain.clone()]);
+    assert_eq!(worker(10, &effect), Worker::Luma);
+    assert_eq!(worker(11, &effect), Worker::Ordinary);
+    assert!(LaunchTicket::acquire(&pending).is_none());
+    for list in [vec![deep], vec![regular.clone()], vec![plain, regular]] {
+        assert_eq!(worker(10, &Effect::Launch(list)), Worker::Ordinary);
+    }
+    drop(ticket);
+    assert!(LaunchTicket::acquire(&pending).is_some());
+}
