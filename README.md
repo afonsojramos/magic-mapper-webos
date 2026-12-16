@@ -29,6 +29,33 @@ one-level-at-a-time Back navigation.
 
 ![Magic Mapper action catalogue](assets/screenshots/action-catalog.png)
 
+### Assign gestures and app rules
+
+Choose a button to set its single press, or open **Long press** or **Double press**.
+A hold runs on release after more than one second. For a double press, press the same key
+on the same input again less than 300 ms after the first release. Only an applicable double
+press delays a single tap. Without a single-press mapping, a tap replays the original key.
+In IR observation mode the TV already receives the key.
+
+Open **App rules** for the gesture and choose an installed app. Adding a rule to a simple
+action keeps that action under **Other apps**. Editing a rule keeps the other rules and
+gestures. For example, this mapping shows display information on a tap, disables a hold,
+and turns off the screen on a double press in Luma.
+
+```json
+{
+  "red": {
+    "short": {"function": "show_display_info"},
+    "long": "disabled",
+    "double": {"function": "screen_off", "appId": "com.ecklf.luma"}
+  }
+}
+```
+
+Existing bindings still work. Each gesture accepts a single action, an action list or
+`"disabled"`. In a list, place an `"appId":"!"` fallback after the specific app rules.
+It runs when the foreground app is known and no earlier app rule matched.
+
 ### Identify a regional remote button
 
 Press the actual key during discovery. The screen shows its numeric code and whether it came from
@@ -40,12 +67,22 @@ Known keys keep their existing names. Power and pointer events are excluded from
 
 1. Create a Home Assistant automation with a webhook trigger. Keep it local and allow POST.
 2. Add the action you want, such as pressing a button entity with `button.press`.
-3. Map a remote key to **Devices & automation → Call a URL**. Choose **POST** and enter
-   `http://homeassistant.local:8123/api/webhook/<webhook-id>` using your server address and webhook ID.
-4. Save the mapping and press the key. Check the automation trace in Home Assistant.
+3. Choose **Devices & automation → Home Assistant**. The preset selects POST. Append your
+   webhook ID to `http://homeassistant.local:8123/api/webhook/` and adjust the server address.
+4. Choose **Test action → Run test** and check the automation trace. This sends a real request
+   from the TV without saving. Choose **Save action** to keep the mapping.
 
 The TV must be able to reach the server. Keep the webhook ID private. Anyone who can reach the
 webhook and knows its URL can trigger the automation. No Home Assistant access token is needed.
+
+### Back up and restore mappings
+
+Open **Settings → Backup and restore**. Export overwrites
+`/var/lib/webosbrew/magic-mapper/mappings.json`. Copy the file to private storage over SSH
+before uninstalling. It can contain webhook URLs and headers. To restore, transfer a trusted
+backup to the same path with owner-only permissions and choose **Import mappings**.
+Import replaces all button mappings, keeps pointer and IR settings, and leaves a paused
+mapper stopped.
 
 ### Call a Luna service
 
@@ -60,6 +97,9 @@ shell commands from a mapping.
 | `luna://com.webos.notification/createToast` | `{"message":"Hello"}` (1 to 512 bytes) |
 | `luna://com.webos.audio/setVolume` | `{"volume":20}` (integer from 0 to 100) |
 | `luna://com.webos.audio/setMute` | `{"mute":true}` (true or false) |
+| `luna://com.webos.audio/volumeUp` | `{}` |
+| `luna://com.webos.audio/volumeDown` | `{}` |
+| `luna://com.webos.settingsservice/setSystemSettings` | `{"category":"picture","settings":{"backlight":50}}` (integer from 0 to 100) |
 
 For example, this controller configuration assigns volume 20 to Red and plays a video on Green.
 
@@ -218,8 +258,9 @@ process, so closing the editor leaves the mappings active.
 The mapper listens to Bluetooth and optionally IR. It forwards unmapped events to the TV, preserving
 press, repeat, release and synchronization events. On internal webOS 10 and later it selects the
 output device that preserves Back behavior. It checks the current app on conditional key presses.
-Editing a custom binding in the app replaces its action list and app conditions after confirmation.
-Use the controller to supply a complete custom configuration.
+Use **View recent log** for sampled key codes, input sources and action results. Run
+`mapperctl diagnose` to check Python processes, LG Input Hook markers and Luma's startup hook.
+A marker can outlive a process. This check leaves other mappers untouched.
 
 ### Using the mapper from a launcher
 
@@ -230,6 +271,10 @@ app button to move the shortcut, or `off` to remove it. The controller returns
 shortcut, turn it off before setting up Magic Mapper, then choose the button again.
 
 ### Rust libraries
+
+A privileged launcher helper can use [magic-mapper-runtime](crates/magic-mapper-runtime)
+to manage the installed standalone mapper, discover buttons and edit mappings under the
+same lock as `mapperctl`. This requires the standalone app and its controller.
 
 Use [magic-mapper-core](https://docs.rs/magic-mapper-core) for the button table, configuration
 validation, discovery, and mapping rules. [magic-mapper-webos](https://docs.rs/magic-mapper-webos)
@@ -242,7 +287,8 @@ magic-mapper-webos = "0.1"
 ```
 
 Open `input::Devices` once for the selected sources. Feed key events to `core::Engine::key` and call
-`Devices::forward` for `Effect::Pass`. Run the actions in `Effect::Launch` in order on a worker. See
+`Devices::forward` for `Effect::Pass`. Drain `Engine::take_due` during input and idle periods for delayed
+taps. Run the actions in `Effect::Launch` in order on a worker. See
 the [standalone daemon](crates/magic-mapper-runtime/src/daemon.rs) for discovery, disconnect handling
 and shutdown. Only one process can own a remote exclusively. When the standalone mapper is active,
 bind a button to **Open an app** to start a launcher.
@@ -318,7 +364,7 @@ manifest, `repo.json` and icon to the release.
 
 ### Publish a Rust library
 
-The two libraries have their own versions in their crate manifests. App tags only release the TV
+The three libraries have their own versions in their crate manifests. App tags only release the TV
 package. For a library release, update its version and lockfile, adjust the workspace dependency
 on `magic-mapper-core` if needed, and merge the change to `main`.
 
@@ -330,7 +376,8 @@ reference from the published archive.
 
 For the first release of a new crate, crates.io requires an API token with permission to publish
 new crates. Use `cargo login` and publish from a clean checkout of `main`. Publish
-`magic-mapper-core` before `magic-mapper-webos` with `cargo publish --locked -p <crate>`.
+the required `magic-mapper-core` version first, then `magic-mapper-webos` if it changed.
+Publish `magic-mapper-runtime` last. Use `cargo publish --locked -p <crate>` for each first release.
 In each crate's **Trusted Publishing** settings, register the GitHub repository
 `afonsojramos/magic-mapper-webos` and workflow filename `publish-crate.yml` without an environment.
 Revoke the bootstrap token once setup is complete.
