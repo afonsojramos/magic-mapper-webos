@@ -210,7 +210,14 @@ fn actions(tv: &Tv, store: &Store, rx: mpsc::Receiver<Job>, updates: &Updates) {
 fn discovery_result(result: Discovery, id: &str) -> Value {
     let mut v = match result {
         Discovery::Found(key) => {
-            json!({"ok":true,"code":key.1,"button":name(key.1).map(str::to_owned).unwrap_or_else(||format!("code_{}",key.1))})
+            let source = match key.0 {
+                Source::Bluetooth => "bluetooth",
+                Source::Infrared => "ir",
+            };
+            let button = name(key.1)
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("code_{}", key.1));
+            json!({"ok":true, "code":key.1, "source":source, "button":button})
         }
         Discovery::Cancelled => json!({"ok":false,"error":"cancelled"}),
         Discovery::Timeout => json!({"ok":false,"error":"timeout"}),
@@ -322,7 +329,13 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv) -> Result<()> {
                                 parts.next().and_then(|n| n.parse().ok()),
                             ) {
                                 pending = Some(Event {
-                                    source: Source::Bluetooth,
+                                    source: if parts.next() == Some("ir")
+                                        && settings.ir_input_enabled
+                                    {
+                                        Source::Infrared
+                                    } else {
+                                        Source::Bluetooth
+                                    },
                                     bytes: magic_mapper_webos::input::key_event(key, value),
                                 });
                             }

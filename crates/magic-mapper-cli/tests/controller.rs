@@ -133,7 +133,10 @@ fn discovery_uses_the_running_mapper_and_suppresses_actions() {
         if key == 412 {
             assert_eq!(get()["error"], "cancelled")
         } else {
-            assert_eq!(get()["button"], "netflix")
+            let result = get();
+            assert_eq!(result["button"], "netflix");
+            assert_eq!(result["code"], 1037);
+            assert_eq!(result["source"], "bluetooth");
         }
         assert_eq!(p.ok(&["discovery-result", "other"])["pending"], true);
     }
@@ -143,6 +146,51 @@ fn discovery_uses_the_running_mapper_and_suppresses_actions() {
             .unwrap()
             .contains("screen_off")
     );
+}
+
+#[test]
+fn regional_ir_discovery_ignores_pointer_and_roundtrips_a_mapping() {
+    let p = Preview::new("regional");
+    p.ok(&["install"]);
+    p.ok(&[
+        "configure-settings",
+        &encode(json!({"ir_input_enabled":true})),
+    ]);
+    p.ok(&["discover", "region"]);
+    p.until(|| p.ok(&["status"])["status"]["discovery"]["phase"] == "armed");
+    for key in [0, 272, 1198, 65535, 1040] {
+        p.send(&format!("key {key} 1 ir"));
+        p.send(&format!("key {key} 0 ir"));
+    }
+    let get = || p.call(&["discovery-result", "region"]);
+    p.until(|| get()["pending"] != true);
+    let result = get();
+    assert_eq!(result["button"], "code_1040");
+    assert_eq!(result["source"], "ir");
+    assert_eq!(result["code"], 1040);
+    let binding = json!({"function":"press_button","inputs":{"button":"code_1041"}});
+    p.ok(&[
+        "edit-button",
+        &encode(json!({"key": result["button"], "previous":null,"binding":binding})),
+    ]);
+    assert_eq!(p.ok(&["restart"])["status"]["config"]["code_1040"], binding);
+    for key in ["code_1037", "code_01040", "code_1198"] {
+        assert_eq!(
+            p.call(&[
+                "edit-button",
+                &encode(json!({"key":key,"previous":null,"binding":"disabled"}))
+            ])["ok"],
+            false
+        );
+    }
+    p.send("key 1040 1 ir");
+    p.send("key 1040 0 ir");
+    p.until(|| {
+        p.ok(&["logs"])["log"]
+            .as_str()
+            .unwrap()
+            .contains("Preview: press_button")
+    });
 }
 
 #[test]
