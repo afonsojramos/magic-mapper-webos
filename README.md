@@ -325,9 +325,15 @@ on `magic-mapper-core` if needed, and merge the change to `main`.
 Run **Actions → Publish Rust crate** on `main`. Choose the library and enter its exact version.
 The default run checks the selection, tests, documentation, and package archives. Select **Publish
 to crates.io after verification** to publish. If the adapter needs a new core version, publish
-the core first. Each crate trusts `publish-crate.yml` in this repository through crates.io Trusted
-Publishing. GitHub obtains a temporary token for the publish job. docs.rs builds the API reference
-from the published archive.
+the core first. GitHub obtains a temporary token for the publish job. docs.rs builds the API
+reference from the published archive.
+
+For the first release of a new crate, crates.io requires an API token with permission to publish
+new crates. Use `cargo login` and publish from a clean checkout of `main`. Publish
+`magic-mapper-core` before `magic-mapper-webos` with `cargo publish --locked -p <crate>`.
+In each crate's **Trusted Publishing** settings, register the GitHub repository
+`afonsojramos/magic-mapper-webos` and workflow filename `publish-crate.yml` without an environment.
+Revoke the bootstrap token once setup is complete.
 
 ## State and removal
 
