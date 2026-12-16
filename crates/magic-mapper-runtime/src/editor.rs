@@ -1,8 +1,29 @@
+//! Renderer-independent editor for Magic Mapper. A host renders the focused panel,
+//! dispatches [Request] on a worker and calls [Model::complete] on the UI thread.
+//! Keep raw status and field values private. They may contain webhook credentials.
 mod backup;
 mod rules;
 #[cfg(test)]
 mod rules_tests;
-use crate::bridge::{Reply, Request};
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Request {
+    Status,
+    Install,
+    Start,
+    Stop,
+    Configure(Value),
+    Test(Value),
+    Export,
+    Import(String),
+    Settings(Value),
+    Discover { target: bool },
+    Apps,
+    Logs,
+    Uninstall,
+}
+
+pub type Reply = Result<Value, String>;
+
 use magic_mapper_core::{BUTTONS, Config, catalog, code};
 use rules::Scope;
 use serde_json::{Value, json};
@@ -272,6 +293,8 @@ impl Keyboard {
 }
 
 pub struct Model {
+    log_wrap: fn(&str) -> Vec<&str>,
+    launcher: bool,
     pub status: Value,
     pub main: Vec<Row>,
     pub start: usize,
@@ -291,9 +314,35 @@ pub struct Model {
     inputs: Value,
 }
 
+impl Default for Model {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Model {
+    /// Launchers do not own the standalone package and must not offer its uninstall operation.
+    pub fn launcher() -> Self {
+        Self {
+            launcher: true,
+            ..Self::new()
+        }
+    }
+
+    pub fn with_log_wrap(mut self, wrap: fn(&str) -> Vec<&str>) -> Self {
+        self.log_wrap = wrap;
+        self
+    }
+
+    /// The current menu, including actions outside the visible scroll window.
+    pub fn rows(&self) -> &[Row] {
+        self.panels.last().map_or(&self.main, |p| &p.rows)
+    }
+
     pub fn new() -> Self {
         let mut model = Self {
+            log_wrap: |line| vec![line],
+            launcher: false,
             status: Value::Null,
             main: vec![],
             start: 0,
@@ -510,7 +559,7 @@ impl Model {
                 let mut rows: Vec<_> = text(&reply["log"])
                     .lines()
                     .rev()
-                    .flat_map(crate::render::log_lines)
+                    .flat_map(self.log_wrap)
                     .map(|line| Row::new(line, "", Op::Info))
                     .collect();
                 if rows.is_empty() {
@@ -569,7 +618,7 @@ impl Model {
         let settings = &self.status["settings"];
         let ir = settings["ir_input_enabled"] == true;
         let missing = ir && self.running() && self.status["irInputDevice"].is_null();
-        let rows = if !self.installed() {
+        let mut rows = if !self.installed() {
             vec![
                 Row::new(
                     "Set up mapper",
@@ -622,6 +671,9 @@ impl Model {
                 Row::new("Done", "", Op::Close),
             ]
         };
+        if self.launcher {
+            rows.retain(|row| !matches!(row.op, Op::Uninstall));
+        }
         self.panels.push(Panel::new(
             "Magic Mapper",
             "Settings",
@@ -878,8 +930,8 @@ impl Model {
             symbols: false,
         });
     }
-    fn finish_input(&mut self) -> Result<(), String> {
-        let k = self.keyboard.as_ref().unwrap();
+    pub fn finish_input(&mut self) -> Result<(), String> {
+        let k = self.keyboard.as_ref().ok_or("The keyboard is closed.")?;
         let name = text(&k.field["name"]);
         let raw = &k.value;
         if raw.is_empty() && k.field["allowEmpty"] != true {
@@ -1209,6 +1261,7 @@ mod tests {
     #[test]
     fn long_log_entries_can_be_read_end_to_end() {
         let mut m = model(json!({}));
+        m = m.with_log_wrap(|line| line.split_inclusive(' ').collect());
         let entry = "接続 failed ".repeat(100) + &"W".repeat(90);
         m.complete(Request::Logs, Ok(json!({"log":format!("older\n{entry}")})));
         let rows = &m.panels.last().unwrap().rows;
@@ -1262,5 +1315,27 @@ mod navigation_tests {
             assert!(m.discovery.is_none());
             assert!(m.error.is_empty());
         }
+    }
+}
+
+#[test]
+fn launcher_keeps_setup_and_never_offers_package_removal() {
+    for installed in [false, true] {
+        let mut model = Model::launcher();
+        assert!(model.finish_input().is_err());
+        let initial = model.next.take().unwrap();
+        model.complete(
+            initial,
+            Ok(json!({"status":{"installed":installed,"active":installed,"config":{}}})),
+        );
+        model.select(0);
+        model.activate();
+        assert!(!model.rows().iter().any(|r| matches!(r.op, Op::Uninstall)));
+        assert!(
+            model
+                .rows()
+                .iter()
+                .any(|r| matches!(r.op, Op::Request(Request::Logs)))
+        );
     }
 }

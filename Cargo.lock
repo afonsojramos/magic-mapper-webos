@@ -217,6 +217,7 @@ dependencies = [
  "libc",
  "magic-mapper-core",
  "magic-mapper-webos",
+ "serde",
  "serde_json",
  "sha2",
 ]
@@ -228,7 +229,7 @@ dependencies = [
  "base64",
  "fontdue",
  "libc",
- "magic-mapper-core",
+ "magic-mapper-runtime",
  "sdl2",
  "serde_json",
 ]

@@ -496,6 +496,137 @@ fn launcher_and_cli_share_one_runtime_and_preserve_unrelated_state() {
 }
 
 #[test]
+fn embedded_launcher_uses_its_own_hook_and_the_shared_mapping_store() {
+    let p = Preview::new("embedded");
+    let runtime = magic_mapper_runtime::Runtime::embedded_preview(
+        p.0.clone(),
+        env!("CARGO_BIN_EXE_mapperctl").into(),
+    )
+    .unwrap();
+    assert!(runtime.install().is_err());
+    assert!(runtime.start().is_err());
+    assert!(!p.0.join("config.json").exists());
+    let hooks = p.0.join("init.d");
+    fs::create_dir(&hooks).unwrap();
+    let host = hooks.join("66-luma-shortcut");
+    fs::write(&host, b"Luma startup").unwrap();
+    let standalone = hooks.join("z-magic-mapper");
+    let start = || runtime.luma_shortcut("red").unwrap();
+    assert_eq!(start()["button"], "red");
+    let state = runtime.status().unwrap();
+    assert_eq!(state["installed"], true);
+    assert_eq!(state["embedded"], true);
+    assert_eq!(runtime.start().unwrap()["pid"], state["pid"]);
+    assert_eq!(runtime.diagnostics().unwrap()["lumaShortcutHook"], true);
+    let observed = p.ok(&["status"])["status"].clone();
+    assert_eq!(observed["installed"], false);
+    assert_eq!(observed["embedded"], true);
+    assert_eq!(observed["pid"], state["pid"]);
+    for cmd in ["install", "restart", "remove", "stop"] {
+        assert_eq!(p.call(&[cmd])["ok"], false, "{cmd}");
+    }
+    assert_eq!(p.call(&["configure", &encode(json!({}))])["ok"], false);
+    assert_eq!(runtime.status().unwrap()["pid"], state["pid"]);
+    assert_eq!(runtime.apps().unwrap()[0]["id"], "com.ecklf.luma");
+    assert_eq!(runtime.capabilities().unwrap()["piccap"], true);
+    let action = json!({"function":"screen_off"});
+    assert_eq!(runtime.test_action(&action).unwrap()["preview"], true);
+    runtime.edit("blue", &Value::Null, &action).unwrap();
+    runtime
+        .configure_settings(&json!({"block_mouse":true}))
+        .unwrap();
+    assert_eq!(runtime.status().unwrap()["settings"]["block_mouse"], true);
+    runtime.discover("learn").unwrap();
+    p.until(|| runtime.status().unwrap()["discovery"]["phase"] == "armed");
+    p.send("key 1037 1");
+    p.send("key 1037 0");
+    p.until(|| runtime.discovery_result("learn").unwrap()["button"] == "netflix");
+    p.send("key 401 1");
+    p.send("key 401 0");
+    p.until(|| runtime.logs().unwrap().contains("Preview: screen_off"));
+    assert_eq!(runtime.export().unwrap()["count"], 2);
+    let replacement = runtime.configure(&json!({})).unwrap();
+    let digest = replacement["status"]["configDigest"].as_str().unwrap();
+    runtime.import(digest).unwrap();
+    assert_eq!(runtime.luma_shortcut("status").unwrap()["button"], "red");
+    assert_eq!(runtime.stop().unwrap()["stopped"], true);
+    assert_eq!(p.call(&["remove"])["ok"], false);
+    assert_eq!(start()["button"], "red");
+    assert_eq!(runtime.status().unwrap()["active"], true);
+    runtime.luma_shortcut("off").unwrap();
+    assert!(!standalone.exists());
+    assert_eq!(fs::read(&host).unwrap(), b"Luma startup");
+    fs::remove_file(host).unwrap();
+    assert_eq!(p.call(&["install"])["ok"], false);
+    runtime.stop().unwrap();
+    let installed = p.ok(&["install"]);
+    assert_eq!(installed["status"]["config"], json!({"blue":action}));
+    assert_eq!(installed["status"]["settings"]["block_mouse"], true);
+    assert_eq!(installed["status"]["embedded"], false);
+}
+
+#[test]
+fn embedded_launcher_never_takes_over_another_worker_or_hook() {
+    let p = Preview::new("host-conflicts");
+    let runtime = magic_mapper_runtime::Runtime::embedded_preview(
+        p.0.clone(),
+        env!("CARGO_BIN_EXE_mapperctl").into(),
+    )
+    .unwrap();
+    let installed = p.ok(&["install"]);
+    let hooks = p.0.join("init.d");
+    let standalone = hooks.join("z-magic-mapper");
+    let before = fs::read(&standalone).unwrap();
+    let host = hooks.join("66-luma-shortcut");
+    fs::write(&host, b"Luma startup").unwrap();
+    assert!(runtime.stop().is_err());
+    assert!(runtime.configure(&json!({"red":"disabled"})).is_err());
+    assert_eq!(p.ok(&["status"])["status"]["pid"], installed["pid"]);
+    p.ok(&["stop"]);
+    assert!(runtime.start().is_err());
+    assert_eq!(fs::read(&standalone).unwrap(), before);
+    fs::remove_file(standalone).unwrap();
+    let legacy = hooks.join("start_magic_mapper");
+    let python = b"/usr/bin/python3 /home/root/magic_mapper.py\n";
+    fs::write(&legacy, python).unwrap();
+    assert!(runtime.start().is_err());
+    assert_eq!(fs::read(&legacy).unwrap(), python);
+    fs::remove_file(legacy).unwrap();
+    fs::create_dir(p.0.join("luma-shortcut")).unwrap();
+    let worker = fs::File::create(p.0.join("luma-shortcut/worker.lock")).unwrap();
+    worker.try_lock().unwrap();
+    assert!(runtime.luma_shortcut("netflix").is_err());
+    assert_eq!(runtime.status().unwrap()["config"], json!({}));
+    // A concurrent test can fork and inherit this descriptor before exec.
+    worker.unlock().unwrap();
+    drop(worker);
+    assert_eq!(runtime.start().unwrap()["started"], true);
+    runtime.stop().unwrap();
+    assert_eq!(fs::read(&host).unwrap(), b"Luma startup");
+}
+
+#[test]
+fn paused_launcher_keeps_ownership_until_its_hook_is_removed() {
+    let p = Preview::new("other-launcher");
+    let hooks = p.0.join("init.d");
+    fs::create_dir(&hooks).unwrap();
+    let host = hooks.join("66-example-launcher");
+    fs::write(&host, b"example startup").unwrap();
+    let lock = p.0.join("daemon.lock");
+    for bad in ["../other", "z-magic-mapper", "50-magic-mapper", "."] {
+        fs::write(&lock, bad).unwrap();
+        assert_eq!(p.call(&["install"])["ok"], false);
+    }
+    fs::write(&lock, "66-example-launcher").unwrap();
+    assert_eq!(p.call(&["install"])["ok"], false);
+    assert_eq!(p.call(&["remove"])["ok"], false);
+    assert_eq!(fs::read(&host).unwrap(), b"example startup");
+    fs::remove_file(host).unwrap();
+    assert_eq!(p.ok(&["install"])["status"]["active"], true);
+    assert!(fs::read(lock).unwrap().is_empty());
+}
+
+#[test]
 fn test_action_validates_without_mutating_state() {
     let p = Preview::new("test-action");
     let before = p.ok(&["install"])["status"].clone();
@@ -608,4 +739,44 @@ fn launcher_reaps_daemon_after_stop() {
             .status
             .success()
     });
+}
+
+#[test]
+fn embedded_rejects_input_hook_and_special_locks() {
+    use std::os::unix::fs::symlink;
+    let p = Preview::new("inputhook");
+    let runtime = magic_mapper_runtime::Runtime::embedded_preview(
+        p.0.clone(),
+        env!("CARGO_BIN_EXE_mapperctl").into(),
+    )
+    .unwrap();
+    let hooks = p.0.join("init.d");
+    fs::create_dir(&hooks).unwrap();
+    fs::write(hooks.join("66-luma-shortcut"), "host").unwrap();
+    let marker = p.0.join("inputhook");
+    let boot = hooks.join("inputhook");
+    fs::write(&marker, "active").unwrap();
+    assert!(runtime.start().is_err());
+    fs::remove_file(&marker).unwrap();
+    fs::write(&boot, "service").unwrap();
+    assert!(runtime.start().is_err());
+    fs::remove_file(&boot).unwrap();
+    runtime.start().unwrap();
+    fs::write(&marker, "active").unwrap();
+    runtime.stop().unwrap();
+    let lock = p.0.join("daemon.lock");
+    fs::remove_file(&lock).unwrap();
+    symlink(p.0.join("settings.json"), &lock).unwrap();
+    assert!(runtime.status().is_err());
+    fs::remove_file(&lock).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&lock)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(runtime.status().is_err());
+    assert!(runtime.stop().is_err());
+    fs::remove_file(lock).unwrap();
 }
