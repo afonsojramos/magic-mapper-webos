@@ -1,0 +1,12 @@
+[package]
+name = "magic-mapper-webos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+magic-mapper-core.workspace = true
+libc.workspace = true
