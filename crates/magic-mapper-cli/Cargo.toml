@@ -11,8 +11,9 @@ name = "mapperctl"
 path = "src/main.rs"
 
 [dependencies]
-magic-mapper-webos.workspace = true
+magic-mapper-runtime.workspace = true
 serde_json.workspace = true
 libc.workspace = true
+
+[dev-dependencies]
 base64 = "0.22"
-sha2 = "0.10"

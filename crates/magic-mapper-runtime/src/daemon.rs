@@ -291,8 +291,7 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv) -> Result<()> {
             } else {
                 Some(Devices::connect(tv.major(), inputs).map_err(input_error)?)
             };
-            let metadata: Value =
-                serde_json::from_str(include_str!("../../../native/upstream.json"))?;
+            let metadata: Value = serde_json::from_str(include_str!("../upstream.json"))?;
             let mut state = json!({"pid":std::process::id(),"active":true,"exclusive":true,"version":env!("CARGO_PKG_VERSION"),
         "upstreamVersion":metadata["version"],"upstreamCommit":metadata["commit"],"configDigest":digest(&value),
         "inputDevice":devices.as_ref().and_then(|d|d.path(Source::Bluetooth)),

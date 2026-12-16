@@ -1,14 +1,6 @@
-mod controller;
-mod daemon;
-mod foreground;
-mod legacy;
-mod store;
-
+use magic_mapper_runtime::{Result, run_controller};
 use serde_json::{Value, json};
 use std::{env, path::PathBuf, process::ExitCode};
-use store::Store;
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-
 fn run() -> Result<Value> {
     let mut args = env::args().skip(1).peekable();
     let preview = if args.peek().is_some_and(|s| s == "--preview") {
@@ -25,15 +17,11 @@ fn run() -> Result<Value> {
             json!({"commands":"[--preview DIR] install | luma-shortcut BUTTON|status|off | status | start | stop | restart | edit-button BASE64 | configure BASE64 | configure-settings BASE64 | discover ID | discovery-result ID | apps | capabilities | logs | remove | uninstall"}),
         );
     }
-    let store = Store::new(preview)?;
     let value = args.next();
     if args.next().is_some() {
         return Err("Unexpected command argument".into());
     }
-    if cmd == "daemon" {
-        return daemon::run(&store);
-    }
-    controller::handle(&store, &cmd, value.as_deref())
+    run_controller(preview, &cmd, value.as_deref())
 }
 fn main() -> ExitCode {
     match run() {

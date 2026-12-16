@@ -1,5 +1,5 @@
 use crate::{Result, Value, json};
-use magic_mapper_webos::core::{Config, Settings};
+use magic_mapper_core::{Config, Settings};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -28,6 +28,7 @@ enum Hook {
 
 #[derive(Clone)]
 pub struct Store {
+    pub controller: PathBuf,
     pub dir: PathBuf,
     pub hooks: PathBuf,
     pub legacy: PathBuf,
@@ -89,7 +90,7 @@ pub fn digest(config: &Value) -> String {
 }
 
 impl Store {
-    pub fn new(preview: Option<PathBuf>) -> Result<Self> {
+    pub fn new(preview: Option<PathBuf>, controller: PathBuf) -> Result<Self> {
         if let Some(dir) = preview {
             if cfg!(all(target_os = "linux", target_arch = "arm")) {
                 return Err("Preview is desktop only".into());
@@ -97,6 +98,7 @@ impl Store {
             fs::create_dir_all(&dir)?;
             let dir = dir.canonicalize()?;
             return Ok(Self {
+                controller,
                 hooks: dir.join("init.d"),
                 legacy: dir.join("legacy.json"),
                 dir,
@@ -111,6 +113,7 @@ impl Store {
         fs::create_dir_all(&dir)?;
         Ok(Self {
             dir,
+            controller,
             hooks: "/var/lib/webosbrew/init.d".into(),
             legacy: "/home/root/magic_mapper_config.json".into(),
             preview: false,

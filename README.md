@@ -243,7 +243,7 @@ magic-mapper-webos = "0.1"
 
 Open `input::Devices` once for the selected sources. Feed key events to `core::Engine::key` and call
 `Devices::forward` for `Effect::Pass`. Run the actions in `Effect::Launch` in order on a worker. See
-the [standalone daemon](crates/magic-mapper-cli/src/daemon.rs) for discovery, disconnect handling
+the [standalone daemon](crates/magic-mapper-runtime/src/daemon.rs) for discovery, disconnect handling
 and shutdown. Only one process can own a remote exclusively. When the standalone mapper is active,
 bind a button to **Open an app** to start a launcher.
 
