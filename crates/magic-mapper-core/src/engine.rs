@@ -161,7 +161,7 @@ impl Engine {
         if value != 1 {
             return Effect::Pass;
         }
-        let route = if self.phase == Phase::Armed {
+        let route = if self.phase == Phase::Armed && crate::buttons::mappable(key.1) {
             if key.1 == 412 {
                 self.result = Some(Discovery::Cancelled);
                 self.phase = Phase::Complete;

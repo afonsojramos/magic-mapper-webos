@@ -9,6 +9,9 @@ pub fn list(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 pub fn label(button: &str) -> String {
+    if let Some(raw) = button.strip_prefix("code_") {
+        return format!("Key {raw}");
+    }
     match button {
         "..." => "More actions",
         "...alt" => "More actions (IR)",
@@ -239,6 +242,7 @@ pub struct Model {
     pub discovery: Option<DiscoveryPrompt>,
     pub next: Option<Request>,
     source: String,
+    pending_target: Option<String>,
     piccap: bool,
     function: String,
     inputs: Value,
@@ -260,6 +264,7 @@ impl Model {
             discovery: None,
             next: Some(Request::Status),
             source: String::new(),
+            pending_target: None,
             piccap: false,
             function: String::new(),
             inputs: json!({}),
@@ -358,6 +363,7 @@ impl Model {
     pub fn complete(&mut self, request: Request, reply: Reply) {
         self.discovery = None;
         self.busy = false;
+        let pending_target = self.pending_target.take();
         let reply = match reply {
             Err(e) => {
                 self.error = match e.as_str() {
@@ -377,11 +383,38 @@ impl Model {
             Request::Status => self.piccap = reply["piccap"] == true,
             Request::Discover { target } => {
                 let key = text(&reply["button"]);
-                if code(key).is_none() {
-                    self.error = format!("Button {} is not recognized.", reply["code"]);
+                let Some(number) = code(key).filter(|n| reply["code"] == *n) else {
+                    self.error = format!("Key {} is not supported.", reply["code"]);
                     return;
-                }
+                };
+                let source = match text(&reply["source"]) {
+                    "bluetooth" => "Bluetooth",
+                    "ir" => "IR",
+                    _ => "Remote",
+                };
+                let detected = format!("Key {number} · {source}");
+                let named = !key.starts_with("code_");
                 self.picked(key, target);
+                if target && self.error.is_empty() {
+                    // Target discovery immediately saves, so retain the result for the receipt.
+                    self.pending_target = Some(if named {
+                        format!("Copies {detected} · Often labeled {}", label(key))
+                    } else {
+                        format!("Copies {detected}")
+                    });
+                } else if !target && let Some(panel) = self.panels.last_mut() {
+                    panel.eyebrow = detected.to_uppercase();
+                    if named {
+                        panel.hint = if self.status["config"].get(key).is_some() {
+                            format!("Labels vary by region. {}", panel.hint)
+                        } else {
+                            format!(
+                                "Often labeled {}. Labels vary by remote and region.",
+                                label(key)
+                            )
+                        };
+                    }
+                }
             }
             Request::Apps => {
                 let mut rows: Vec<_> = list(&reply["apps"])
@@ -430,12 +463,11 @@ impl Model {
                     .position(|r| matches!(&r.op,Op::Edit(k) if k==&self.source))
                     .unwrap_or(1);
                 self.select_home(index);
-                self.toast = if reply["stale"] == true {
-                    "This button changed. Review it and try again."
+                if reply["stale"] == true {
+                    self.toast = "This button changed. Review it and try again.".into();
                 } else {
-                    "Remote buttons updated"
+                    self.toast = pending_target.unwrap_or_else(|| "Remote buttons updated".into());
                 }
-                .into();
             }
             Request::Settings(_) | Request::Start | Request::Stop | Request::Install => {
                 if !self.panels.is_empty() {
@@ -920,6 +952,45 @@ mod tests {
             Ok(json!({"status":{"installed":true, "active":true, "config":config}})),
         );
         m
+    }
+
+    #[test]
+    fn discovery_identifies_the_physical_key_and_transport_before_saving() {
+        let mut m = model(json!({}));
+        let source = Request::Discover { target: false };
+        m.complete(
+            source.clone(),
+            Ok(json!({"button":"netflix","code":1037,"source":"ir"})),
+        );
+        let panel = m.panels.last().unwrap();
+        assert_eq!(panel.eyebrow, "KEY 1037 · IR");
+        assert!(panel.hint.contains("Often labeled Netflix"));
+        m.back();
+        m.complete(
+            source.clone(),
+            Ok(json!({"button":"code_1040","code":1040,"source":"bluetooth"})),
+        );
+        assert_eq!(m.panels.last().unwrap().eyebrow, "KEY 1040 · BLUETOOTH");
+        assert_eq!(label("code_1040"), "Key 1040");
+        m.complete(
+            Request::Discover { target: true },
+            Ok(json!({"button":"code_1041","code":1041,"source":"ir"})),
+        );
+        let Some(Request::Configure(edit)) = m.next.take() else {
+            panic!()
+        };
+        assert_eq!(edit["key"], "code_1040");
+        assert_eq!(edit["binding"]["inputs"]["button"], "code_1041");
+        m.complete(Request::Configure(edit), Ok(json!({})));
+        assert_eq!(m.toast, "Copies Key 1041 · IR");
+        for bad in [
+            json!({"button":"netflix","code":1040}),
+            json!({"button":"code_1198","code":1198}),
+        ] {
+            m.complete(source.clone(), Ok(bad));
+            assert!(!m.error.is_empty());
+            assert!(m.panels.is_empty());
+        }
     }
 
     #[test]
