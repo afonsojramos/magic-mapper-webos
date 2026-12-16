@@ -205,55 +205,126 @@ fn valid_input(field: &Value, v: &Value) -> bool {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Config(BTreeMap<u16, Vec<Action>>);
+pub(crate) struct Binding {
+    pub short: Vec<Action>,
+    pub long: Vec<Action>,
+    pub double: Vec<Action>,
+}
+
+fn parse_actions(button: &str, binding: &Value) -> Result<Vec<Action>, String> {
+    if binding == "disabled" {
+        return Ok(vec![Action::parse(&json!({"function":"disabled"}))?]);
+    }
+    let list = binding
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(binding));
+    if list.is_empty() {
+        return Err(format!("No actions for {button}"));
+    }
+    list.iter().map(Action::parse).collect()
+}
+
+fn for_app(actions: &[Action], foreground: Option<&str>) -> Vec<Action> {
+    // A fallback only observes earlier matches for the same gesture.
+    let mut matched = false;
+    actions
+        .iter()
+        .filter(|a| match a.condition() {
+            None => true,
+            Some("!") => foreground.is_some() && !matched,
+            Some(name) if Some(name) == foreground => {
+                matched = true;
+                true
+            }
+            _ => false,
+        })
+        .cloned()
+        .collect()
+}
+
+impl Binding {
+    fn parse(button: &str, value: &Value) -> Result<Self, String> {
+        let mut binding = Self::default();
+        if let Some(fields) = value
+            .as_object()
+            .filter(|obj| !obj.contains_key("function"))
+        {
+            if fields.is_empty() {
+                return Err(format!("No gestures for {button}"));
+            }
+            for (name, actions) in fields {
+                let slot = match name.as_str() {
+                    "short" => &mut binding.short,
+                    "long" => &mut binding.long,
+                    "double" => &mut binding.double,
+                    _ => return Err(format!("Unknown gesture for {button}")),
+                };
+                *slot = parse_actions(button, actions)?;
+            }
+        } else {
+            binding.short = parse_actions(button, value)?;
+        }
+        Ok(binding)
+    }
+    fn conditional(&self) -> bool {
+        self.short
+            .iter()
+            .chain(&self.long)
+            .chain(&self.double)
+            .any(|a| a.app.is_some())
+    }
+}
+
+impl Action {
+    pub(crate) fn replay(key: u16) -> Self {
+        // Only a validated mapping can consume a key and require synthetic replay.
+        let button = crate::name(key)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("code_{key}"));
+        Self {
+            function: "press_button",
+            inputs: json!({"button":button}),
+            app: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Config(BTreeMap<u16, Binding>);
 impl Config {
     pub fn parse(value: &Value) -> Result<Self, String> {
         let mut map = BTreeMap::new();
         for (button, binding) in value.as_object().ok_or("Configuration must be an object")? {
             let key = code(button).ok_or("Unknown remote button")?;
-            let actions = if binding == "disabled" {
-                vec![Action::parse(&json!({"function":"disabled"}))?]
-            } else {
-                let list = binding
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or_else(|| std::slice::from_ref(binding));
-                if list.is_empty() {
-                    return Err(format!("No actions for {button}"));
-                }
-                list.iter()
-                    .map(Action::parse)
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            map.insert(key, actions);
+            map.insert(key, Binding::parse(button, binding)?);
         }
         Ok(Self(map))
     }
     pub fn needs_foreground(&self) -> bool {
-        self.0.values().flatten().any(|a| a.app.is_some())
+        self.0.values().any(Binding::conditional)
     }
     pub fn conditional(&self, key: u16) -> bool {
-        self.0
-            .get(&key)
-            .is_some_and(|actions| actions.iter().any(|a| a.app.is_some()))
+        self.0.get(&key).is_some_and(Binding::conditional)
     }
     pub fn actions(&self, key: u16, foreground: Option<&str>) -> Vec<Action> {
-        let mut matched = false;
         self.0
             .get(&key)
-            .into_iter()
-            .flatten()
-            .filter(|a| match a.condition() {
-                None => true,
-                Some("!") => foreground.is_some() && !matched,
-                Some(name) if Some(name) == foreground => {
-                    matched = true;
-                    true
-                }
-                _ => false,
-            })
-            .cloned()
-            .collect()
+            .map(|binding| for_app(&binding.short, foreground))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn matching(&self, key: u16, foreground: Option<&str>) -> Option<Binding> {
+        let binding = self.0.get(&key)?;
+        let selected = Binding {
+            short: for_app(&binding.short, foreground),
+            long: for_app(&binding.long, foreground),
+            double: for_app(&binding.double, foreground),
+        };
+        if selected.short.is_empty() && selected.long.is_empty() && selected.double.is_empty() {
+            return None;
+        }
+        Some(selected)
     }
 }
 
@@ -299,6 +370,27 @@ pub fn luna_endpoint(inputs: &Value) -> Result<&'static str, String> {
                 Err("Use true or false for mute".into())
             }
         }
-        _ => Err("Choose a supported method and use {} for screen controls".into()),
+        Some("luna://com.webos.audio/volumeUp") if payload.is_empty() => {
+            Ok("com.webos.audio/volumeUp")
+        }
+        Some("luna://com.webos.audio/volumeDown") if payload.is_empty() => {
+            Ok("com.webos.audio/volumeDown")
+        }
+        Some("luna://com.webos.settingsservice/setSystemSettings") => {
+            if payload.len() == 2
+                && inputs["payload"]["category"] == "picture"
+                && inputs["payload"]["settings"].as_object().is_some_and(|s| {
+                    s.len() == 1
+                        && s.get("backlight")
+                            .and_then(Value::as_u64)
+                            .is_some_and(|level| level <= 100)
+                })
+            {
+                Ok("com.webos.settingsservice/setSystemSettings")
+            } else {
+                Err("Use only picture backlight with a whole number from 0 to 100".into())
+            }
+        }
+        _ => Err("Choose a supported method and use its example payload".into()),
     }
 }

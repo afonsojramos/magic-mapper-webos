@@ -30,7 +30,11 @@ fn main() -> Result<(), String> {
 ```
 
 Forward events that produce [Effect::Pass]. Suppress the original event for other effects.
-When [Engine::requires_app] returns true, supply the foreground app ID for that press.
+Pass monotonic milliseconds to [Engine::key] and [Engine::requires_app_at]. When the latter
+returns true, supply the foreground app ID for that press. After processing input and while
+idle, drain [Engine::take_due] until it returns `None`. Dispatch each returned effect just
+like one from [Engine::key]. Otherwise a single press with a double-press binding never runs.
+If an app lookup has buffered events, cap the drain time at the oldest unprocessed timestamp.
 Use [Engine::detach] when a remote disconnects.
 
 ## Identify a button

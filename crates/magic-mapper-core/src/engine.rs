@@ -1,4 +1,4 @@
-use crate::{Action, Config, Settings};
+use crate::{Action, Config, Settings, config::Binding};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -42,7 +42,37 @@ enum Route {
     Pass,
     Suppress,
     Capture,
-    Mapped(u64, Vec<Action>),
+    Mapped {
+        start: u64,
+        binding: Binding,
+        second: bool,
+    },
+}
+
+const LONG_MS: u64 = 1000;
+const DOUBLE_MS: u64 = 300;
+
+enum Deferred {
+    Single(Binding),
+    Held(Effect),
+}
+
+struct Timer {
+    key: Key,
+    due: u64,
+    deferred: Deferred,
+}
+
+fn disabled(actions: &[Action]) -> bool {
+    !actions.is_empty() && actions.iter().all(|a| a.function() == "disabled")
+}
+
+fn launch(actions: Vec<Action>) -> Effect {
+    if disabled(&actions) {
+        Effect::Suppress
+    } else {
+        Effect::Launch(actions)
+    }
 }
 
 /// Clock values are monotonic milliseconds. Event ownership is fixed on key-down:
@@ -51,6 +81,7 @@ pub struct Engine {
     config: Config,
     settings: Settings,
     pressed: BTreeMap<Key, Route>,
+    timers: Vec<Timer>,
     phase: Phase,
     deadline: u64,
     arm_at: u64,
@@ -63,6 +94,7 @@ impl Engine {
             config,
             settings,
             pressed: BTreeMap::new(),
+            timers: Vec::new(),
             phase: Phase::Idle,
             deadline: 0,
             arm_at: 0,
@@ -86,7 +118,47 @@ impl Engine {
             && !self.pressed.contains_key(&key)
             && self.config.conditional(key.1)
     }
+    /// The second tap uses the first tap's snapshot even when the app has changed.
+    pub fn requires_app_at(&self, key: Key, value: i32, now: u64) -> bool {
+        self.requires_app(key, value) && self.second_tap(key, now).is_none()
+    }
+
+    fn second_tap(&self, key: Key, now: u64) -> Option<usize> {
+        self.timers
+            .iter()
+            .rposition(|t| t.key == key && now < t.due && matches!(t.deferred, Deferred::Single(_)))
+    }
+
+    /// Drain after processing input and while idle. When input is buffered for
+    /// an app lookup, use the oldest unprocessed event time as the upper bound.
+    pub fn take_due(&mut self, now: u64) -> Option<Effect> {
+        loop {
+            let (index, _) = self
+                .timers
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.due <= now)
+                .min_by_key(|(_, t)| t.due)?;
+            let timer = self.timers.remove(index);
+            let effect = match timer.deferred {
+                Deferred::Single(binding) => self.single(timer.key, binding.short),
+                Deferred::Held(effect) => effect,
+            };
+            if effect != Effect::Suppress {
+                return Some(effect);
+            }
+        }
+    }
+
     pub fn discover(&mut self, now: u64, timeout_ms: u64) {
+        self.timers.clear();
+        // A held tap from before discovery must not schedule an action when
+        // released to arm the capture.
+        for route in self.pressed.values_mut() {
+            if matches!(route, Route::Mapped { binding, .. } if !binding.double.is_empty()) {
+                *route = Route::Suppress;
+            }
+        }
         self.abandon_capture();
         self.phase = Phase::WaitingForRelease;
         self.deadline = now.saturating_add(timeout_ms.clamp(3000, 30000));
@@ -104,6 +176,7 @@ impl Engine {
 
     pub fn detach(&mut self, source: Source, now: u64) {
         self.pressed.retain(|key, _| key.0 != source);
+        self.timers.retain(|timer| timer.key.0 != source);
         if self.phase == Phase::Capturing
             && !self.pressed.values().any(|r| matches!(r, Route::Capture))
         {
@@ -129,6 +202,64 @@ impl Engine {
         }
     }
 
+    fn single(&self, key: Key, actions: Vec<Action>) -> Effect {
+        if !actions.is_empty() {
+            return launch(actions);
+        }
+        // An observed IR event has already reached webOS through its real device.
+        if key.0 == Source::Infrared
+            && self.settings.ir_input_enabled
+            && !self.settings.ir_exclusive_mode
+        {
+            return Effect::Suppress;
+        }
+        Effect::Launch(vec![Action::replay(key.1)])
+    }
+
+    fn release(
+        &mut self,
+        key: Key,
+        now: u64,
+        start: u64,
+        binding: Binding,
+        second: bool,
+    ) -> Effect {
+        if now.saturating_sub(start) > LONG_MS {
+            let held = if !binding.long.is_empty() {
+                launch(binding.long)
+            } else if disabled(&binding.short) {
+                Effect::Suppress
+            } else {
+                Effect::LongPress(key.1)
+            };
+            // A tap followed by a hold is two independent gestures. Deliver
+            // the tap first and let the next drain dispatch the hold.
+            if second && !disabled(&binding.short) {
+                if held != Effect::Suppress {
+                    self.timers.push(Timer {
+                        key,
+                        due: now,
+                        deferred: Deferred::Held(held),
+                    });
+                }
+                return self.single(key, binding.short);
+            }
+            return held;
+        }
+        if second {
+            return launch(binding.double);
+        }
+        if binding.double.is_empty() {
+            return self.single(key, binding.short);
+        }
+        self.timers.push(Timer {
+            key,
+            due: now.saturating_add(DOUBLE_MS),
+            deferred: Deferred::Single(binding),
+        });
+        Effect::Suppress
+    }
+
     pub fn key(&mut self, key: Key, value: i32, now: u64, foreground: Option<&str>) -> Effect {
         self.tick(now);
         if value == 0 {
@@ -138,13 +269,11 @@ impl Engine {
                     self.phase = Phase::Complete;
                     Effect::Suppress
                 }
-                Some(Route::Mapped(start, actions)) => {
-                    if now.saturating_sub(start) > 1000 {
-                        Effect::LongPress(key.1)
-                    } else {
-                        Effect::Launch(actions)
-                    }
-                }
+                Some(Route::Mapped {
+                    start,
+                    binding,
+                    second,
+                }) => self.release(key, now, start, binding, second),
                 Some(Route::Suppress) => Effect::Suppress,
                 _ => Effect::Pass,
             };
@@ -172,15 +301,34 @@ impl Engine {
             }
         } else if key.1 == 1198 && self.settings.block_mouse {
             Route::Suppress
-        } else {
-            let actions = self.config.actions(key.1, foreground);
-            if actions.is_empty() {
-                Route::Pass
-            } else if actions.iter().all(|a| a.function() == "disabled") {
+        } else if let Some(index) = self.second_tap(key, now) {
+            let Deferred::Single(binding) = self.timers.remove(index).deferred else {
+                unreachable!()
+            };
+            Route::Mapped {
+                start: now,
+                binding,
+                second: true,
+            }
+        } else if let Some(binding) = self.config.matching(key.1, foreground) {
+            // Foreground lookup may deliver a buffered press after discovery
+            // has cleared timers. Do not start a new timer while arming.
+            if !binding.double.is_empty()
+                && matches!(
+                    self.phase,
+                    Phase::WaitingForRelease | Phase::Settling | Phase::Capturing
+                )
+            {
                 Route::Suppress
             } else {
-                Route::Mapped(now, actions)
+                Route::Mapped {
+                    start: now,
+                    binding,
+                    second: false,
+                }
             }
+        } else {
+            Route::Pass
         };
         let pass = matches!(route, Route::Pass);
         self.pressed.insert(key, route);
