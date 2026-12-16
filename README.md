@@ -229,15 +229,16 @@ app button to move the shortcut, or `off` to remove it. The controller returns
 `"button":"conflict"` if another mapping owns the button. If Luma already runs its own
 shortcut, turn it off before setting up Magic Mapper, then choose the button again.
 
-A launcher can depend on [magic-mapper-core](crates/magic-mapper-core) for the button table,
-configuration validation, discovery and mapping rules.
-[magic-mapper-webos](crates/magic-mapper-webos) reexports the core and supplies the TV services and
-input devices. Both crates can be used without the editor. With this checkout beside the launcher's
-Cargo project, add the dependency below.
+### Rust libraries
+
+Use [magic-mapper-core](https://docs.rs/magic-mapper-core) for the button table, configuration
+validation, discovery, and mapping rules. [magic-mapper-webos](https://docs.rs/magic-mapper-webos)
+re-exports the core and supplies the TV services and input devices. A native launcher can use both
+through a single Cargo dependency.
 
 ```toml
 [dependencies]
-magic-mapper-webos = { path = "../magic-mapper-webos/crates/magic-mapper-webos" }
+magic-mapper-webos = "0.1"
 ```
 
 Open `input::Devices` once for the selected sources. Feed key events to `core::Engine::key` and call
@@ -314,6 +315,19 @@ Release Please tracks the version in `version.txt` and its release manifest. CI 
 tag to the packager through `RELEASE_TAG`. The packager writes the version into the IPK,
 package metadata and feed without changing the source `appinfo.json`. CI uploads the IPK,
 manifest, `repo.json` and icon to the release.
+
+### Publish a Rust library
+
+The two libraries have their own versions in their crate manifests. App tags only release the TV
+package. For a library release, update its version and lockfile, adjust the workspace dependency
+on `magic-mapper-core` if needed, and merge the change to `main`.
+
+Run **Actions → Publish Rust crate** on `main`. Choose the library and enter its exact version.
+The default run checks the selection, tests, documentation, and package archives. Select **Publish
+to crates.io after verification** to publish. If the adapter needs a new core version, publish
+the core first. Each crate trusts `publish-crate.yml` in this repository through crates.io Trusted
+Publishing. GitHub obtains a temporary token for the publish job. docs.rs builds the API reference
+from the published archive.
 
 ## State and removal
 

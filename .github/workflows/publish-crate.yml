@@ -1,0 +1,75 @@
+name: Publish Rust crate
+
+on:
+  workflow_dispatch:
+    inputs:
+      crate:
+        description: Library to publish
+        type: choice
+        options:
+          - magic-mapper-core
+          - magic-mapper-webos
+        required: true
+      version:
+        description: Exact version in the selected Cargo.toml
+        required: true
+        type: string
+      publish:
+        description: Publish to crates.io after verification
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ inputs.crate }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v3
+      - name: Check the release selection
+        env:
+          CRATE: ${{ inputs.crate }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          case "$CRATE" in
+            magic-mapper-core|magic-mapper-webos) ;;
+            *) exit 1 ;;
+          esac
+          cargo metadata --locked --format-version 1 --no-deps |
+            jq -e --arg name "$CRATE" --arg version "$VERSION" \
+              'any(.packages[]; .name == $name and .version == $version)'
+      - run: mbx test --locked -p magic-mapper-core -p magic-mapper-webos
+      - run: mbx doc --locked --no-deps -p magic-mapper-core -p magic-mapper-webos
+        env:
+          RUSTDOCFLAGS: -Dwarnings
+      - run: mbx package --locked -p magic-mapper-core -p magic-mapper-webos
+
+  publish:
+    needs: verify
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.93.0
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish the verified version
+        env:
+          CRATE: ${{ inputs.crate }}
+          VERSION: ${{ inputs.version }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked --registry crates-io -p "$CRATE@$VERSION"
