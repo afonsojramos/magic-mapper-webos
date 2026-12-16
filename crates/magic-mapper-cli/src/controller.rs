@@ -1,0 +1,421 @@
+use crate::{Result, Value, json, store::*};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use magic_mapper_webos::{
+    Services, Tv,
+    core::{Config, Settings, code},
+};
+use std::{
+    env, fs,
+    io::{self, Read, Seek, SeekFrom},
+    os::unix::{net::UnixDatagram, process::CommandExt},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn decode(value: Option<&str>) -> Result<Value> {
+    let bytes = STANDARD.decode(value.ok_or("Missing configuration")?)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("Configuration exceeds 1 MiB".into());
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn signal(store: &Store, command: &str) -> io::Result<()> {
+    let socket = UnixDatagram::unbound()?;
+    socket.set_write_timeout(Some(Duration::from_millis(300)))?;
+    socket.send_to(command.as_bytes(), store.path(SOCKET))?;
+    Ok(())
+}
+
+// Socket delivery is neither proof of readiness nor proof of shutdown.
+// In particular a full datagram queue must never authorize cleanup.
+fn active(store: &Store) -> Result<bool> {
+    let lock = match fs::File::open(store.path("daemon.lock")) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    match lock.try_lock() {
+        Ok(()) => Ok(false),
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+fn status(store: &Store) -> Result<Value> {
+    let active = active(store)?;
+    let mut state = if active {
+        read(&store.path(STATUS))?
+    } else {
+        json!({"pid":null})
+    };
+    state["installed"] = json!(store.installed()?);
+    state["active"] = json!(active && state["active"] == true);
+    state["config"] = store.config()?;
+    state["configDigest"] = json!(digest(&state["config"]));
+    state["settings"] = json!(store.settings()?);
+    Ok(state)
+}
+
+fn spawn(store: &Store, cmd: &str) -> Result<std::process::Child> {
+    let mut child = Command::new(env::current_exe()?);
+    if store.preview {
+        child.arg("--preview").arg(&store.dir);
+    }
+    child
+        .arg(cmd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe and touches no Rust shared state.
+    unsafe {
+        child.pre_exec(|| {
+            if libc::setsid() == -1 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    Ok(child.spawn()?)
+}
+
+fn stop(store: &Store) -> Result<bool> {
+    let previous = crate::legacy::stop(store, false)?;
+    if !active(store)? {
+        return Ok(previous);
+    }
+    signal(store, "stop")?;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while active(store)? {
+        if Instant::now() >= deadline {
+            return Err("Mapper did not stop".into());
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    Ok(true)
+}
+
+fn start(store: &Store) -> Result<bool> {
+    if active(store)? {
+        return Ok(false);
+    }
+    let config = store.config()?;
+    let settings = store.settings()?;
+    if !store.path(CONFIG).exists() {
+        store.save(CONFIG, &config)?;
+    }
+    if !store.path(SETTINGS).exists() {
+        store.save(SETTINGS, &json!(settings))?;
+    }
+    crate::legacy::stop(store, false)?;
+    remove(&store.path(STATUS))?;
+    let mut child = spawn(store, "daemon")?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        if child.try_wait()?.is_some() {
+            let detail = read(&store.path(STATUS)).unwrap_or_default();
+            return Err(detail["error"]
+                .as_str()
+                .unwrap_or("Mapper exited during startup")
+                .to_string()
+                .into());
+        }
+        if let Ok(state) = read(&store.path(STATUS))
+            && state["active"] == true
+            && state["pid"] == child.id()
+            && active(store)?
+        {
+            return Ok(true);
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Err("Mapper startup timed out".into())
+}
+
+fn configure(store: &Store, file: &str, next: &Value) -> Result<()> {
+    let old = if store.path(file).try_exists()? {
+        Some(read(&store.path(file))?)
+    } else {
+        None
+    };
+    if old.as_ref() == Some(next) && active(store)? {
+        return Ok(());
+    }
+    let running = stop(store)?;
+    if let Err(e) = store.save(file, next).and_then(|_| start(store)) {
+        if let Some(previous) = old {
+            store.save(file, &previous)?
+        } else {
+            remove(&store.path(file))?;
+        }
+        if running {
+            start(store)?;
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+// Only the exact tagged action belongs to Luma. A manually selected Luma
+// app, a sequence, or a binding edited in Magic Mapper remains user-owned.
+fn luma_shortcut(store: &Store, value: Option<&str>) -> Result<Value> {
+    const BUTTONS: &[&str] = &[
+        "red",
+        "green",
+        "yellow",
+        "blue",
+        "netflix",
+        "prime",
+        "disney",
+        "lg_channels",
+        "rakuten",
+        "alexa",
+    ];
+    let button = value.ok_or("Missing shortcut")?;
+    if !store.installed()? || !store.hooks.join(HOOK).is_file() {
+        return Err("Set up native Magic Mapper first".into());
+    }
+    let action = json!({"function":"launch_app","inputs":{"app_id":"com.ecklf.luma","app_title":"Luma (remote shortcut)"}});
+    let mut config = store.config()?;
+    let map = config.as_object_mut().ok_or("Invalid configuration")?;
+    let mut owned = BUTTONS
+        .iter()
+        .copied()
+        .filter(|key| map.get(*key) == Some(&action));
+    let current = owned.next();
+    if owned.next().is_some() {
+        return Ok(json!({"button":"conflict"}));
+    }
+    let running = active(store)?;
+    if !running && ((button == "status" && current.is_some()) || BUTTONS.contains(&button)) {
+        return Ok(json!({"button":"inactive"}));
+    }
+    if button == "status" {
+        return Ok(json!({"button":current.unwrap_or("off")}));
+    }
+    if button != "off" && !BUTTONS.contains(&button) {
+        return Err("Invalid shortcut".into());
+    }
+    if button != "off" && map.contains_key(button) && current != Some(button) {
+        return Ok(json!({"button":"conflict"}));
+    }
+    if let Some(old) = current {
+        map.remove(old);
+    } else if button == "off" {
+        return Ok(json!({"button":"off"}));
+    }
+    if button != "off" {
+        map.insert(button.to_owned(), action);
+    }
+    Config::parse(&config)?;
+    if running {
+        configure(store, CONFIG, &config)?;
+    } else {
+        store.save(CONFIG, &config)?;
+    }
+    Ok(json!({"button":button}))
+}
+
+fn apps(tv: &Tv) -> Result<Value> {
+    let reply = tv.luna("com.webos.service.applicationmanager/listApps", json!({}))?;
+    let mut apps = Vec::new();
+    for app in reply["apps"].as_array().ok_or("Missing app inventory")? {
+        if app["noDisplay"] == true {
+            continue;
+        }
+        let Some(id) = app["id"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let title = ["title", "appDescription"]
+            .iter()
+            .find_map(|k| app[k].as_str().filter(|v| !v.is_empty()))
+            .unwrap_or(id);
+        apps.push(json!({"id":id,"title":title,"removable":app["removable"]==true}));
+    }
+    apps.sort_by_cached_key(|a| {
+        (
+            a["removable"] != true,
+            a["title"].as_str().unwrap().to_lowercase(),
+        )
+    });
+    Ok(json!(apps))
+}
+
+fn cleanup(store: &Store) -> Result<()> {
+    stop(store)?;
+    // Only install takes over a standalone upstream mapper. Removing the
+    // editor before migration must leave its supervisor and hook together.
+    for hook in [HOOK, OLD[0], OLD[1]] {
+        store.remove_hook(hook)?;
+    }
+    for name in [
+        CONFIG,
+        SETTINGS,
+        STATUS,
+        LOG,
+        RESULT,
+        SOCKET,
+        "discover-request.json",
+        "magic-mapper.pid",
+        "daemon.lock",
+    ] {
+        remove(&store.path(name))?;
+    }
+    Ok(())
+}
+
+pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
+    let mut reply = json!({});
+    if cmd == "remove-package" && !store.preview {
+        thread::sleep(Duration::from_secs(1));
+        return Ok(Tv::detect(Default::default())?.luna(
+            "com.webos.appInstallService/dev/remove",
+            json!({"id":ID,"subscribe":true}),
+        )?);
+    }
+    if cmd == "apps" {
+        return Ok(if store.preview {
+            json!({"apps":[{"id":"com.ecklf.luma","title":"Luma","removable":true},{"id":"com.webos.app.browser","title":"Browser","removable":false}]})
+        } else {
+            json!({"apps":apps(&Tv::detect(Default::default())?)?})
+        });
+    }
+    if cmd == "capabilities" {
+        let piccap = store.preview
+            || Tv::detect(Default::default())?
+                .luna("org.webosbrew.piccap.service/status", json!({}))
+                .is_ok();
+        return Ok(json!({"capabilities":{"piccap":piccap}}));
+    }
+    if cmd == "logs" {
+        let mut bytes = vec![];
+        if let Ok(mut log) = fs::File::open(store.path(LOG)) {
+            log.seek(SeekFrom::Start(log.metadata()?.len().saturating_sub(8000)))?;
+            log.take(8000).read_to_end(&mut bytes)?;
+        }
+        return Ok(json!({"log":String::from_utf8_lossy(&bytes)}));
+    }
+    if cmd == "status" {
+        return Ok(json!({"status":status(store)?}));
+    }
+    // Serialize the entire stop / replace / restart transaction across controllers.
+    let lock = fs::File::open(&store.dir)?;
+    lock.try_lock()
+        .map_err(|_| "Another Magic Mapper operation is in progress")?;
+    match cmd {
+        "luma-shortcut" => return luma_shortcut(store, value),
+        "install" => {
+            if store.hooks.join("66-luma-shortcut").try_exists()? {
+                return Err(
+                    "Turn off the remote shortcut in Luma Settings before setting up Magic Mapper"
+                        .into(),
+                );
+            }
+            store.check_hook()?;
+            let migrate = !store.path(CONFIG).try_exists()? && store.legacy.is_file();
+            if migrate {
+                let mut legacy = read(&store.legacy)?;
+                legacy
+                    .as_object_mut()
+                    .ok_or("Invalid legacy configuration")?
+                    .retain(|name, _| code(name).is_some());
+                Config::parse(&legacy)?;
+                store.save(CONFIG, &legacy)?;
+            }
+            reply["migrated"] = json!(migrate);
+            store.hook()?;
+            crate::legacy::stop(store, true)?;
+            store.remove_hook("start_magic_mapper")?;
+            reply["started"] = json!(start(store)?);
+        }
+        "start" | "restart" => {
+            if store.installed()? {
+                store.hook()?;
+            }
+            if cmd == "restart" {
+                stop(store)?;
+            }
+            reply["started"] = json!(start(store)?);
+        }
+        "stop" => reply["stopped"] = json!(stop(store)?),
+        "edit-button" => {
+            // An open editor can outlive a change made from Luma or another controller.
+            let edit = decode(value)?;
+            let key = edit["key"]
+                .as_str()
+                .filter(|s| code(s).is_some())
+                .ok_or("Invalid button")?;
+            let mut config = store.config()?;
+            if edit.get("previous") != Some(&config[key]) {
+                reply["stale"] = json!(true);
+            } else {
+                let binding = edit.get("binding").ok_or("Missing button value")?;
+                if binding.is_null() {
+                    config
+                        .as_object_mut()
+                        .ok_or("Invalid configuration")?
+                        .remove(key);
+                } else {
+                    config[key] = binding.clone();
+                }
+                Config::parse(&config)?;
+                configure(store, CONFIG, &config)?;
+            }
+        }
+        "configure" => {
+            let next = decode(value)?;
+            Config::parse(&next)?;
+            configure(store, CONFIG, &next)?;
+            reply["config"] = next;
+        }
+        "configure-settings" => {
+            let patch = decode(value)?;
+            let _: Settings = serde_json::from_value(patch.clone())?;
+            let mut next = json!(store.settings()?);
+            for (key, val) in patch.as_object().ok_or("Expected settings object")? {
+                next[key] = val.clone();
+            }
+            configure(store, SETTINGS, &next)?;
+            reply["settings"] = next;
+        }
+        "discover" | "discovery-result" => {
+            let id = value
+                .filter(|s| {
+                    !s.is_empty()
+                        && s.len() <= 100
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                })
+                .ok_or("Invalid discovery id")?;
+            if cmd == "discover" {
+                signal(store, &format!("discover {id}"))
+                    .map_err(|_| "Start Magic Mapper before discovering a button")?;
+                return Ok(json!({"requestId":id}));
+            }
+            if let Ok(result) = read(&store.path(RESULT))
+                && result["requestId"] == id
+            {
+                return Ok(result);
+            }
+            return Ok(json!({"pending":true,"requestId":id}));
+        }
+        "remove" | "uninstall" => {
+            cleanup(store)?;
+            if cmd == "uninstall" {
+                if !store.preview {
+                    spawn(store, "remove-package")?;
+                }
+                return Ok(json!({"uninstalling":true}));
+            }
+            return Ok(json!({"removed":true}));
+        }
+        _ => return Err("Unknown command".into()),
+    }
+    reply["status"] = status(store)?;
+    reply["pid"] = reply["status"]["pid"].clone();
+    Ok(reply)
+}
