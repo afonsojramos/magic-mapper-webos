@@ -31,9 +31,6 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag }}
 
-      # repo.json ships as a release asset rather than a commit, so the release
-      # index always describes the build it was generated from and nothing has
-      # to push back to a protected branch.
       - name: Attach release assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,3 +38,13 @@ jobs:
         run: >-
           gh release upload "$TAG" dist/*.ipk dist/*.manifest.json dist/repo.json largeIcon.png
           --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Publish the latest Homebrew index with CORS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: bash scripts/publish-feed.sh "$TAG" dist/repo.json

@@ -187,25 +187,23 @@ firmware updates, and do not install LG's Developer Mode app on an already roote
 
 ## Installing from Homebrew Channel
 
-Magic Mapper publishes a `repo.json` repository index with every release, so Homebrew Channel can
-track it and offer updates. The TV still needs root access and Homebrew Channel running as root.
-
-In Homebrew Channel, open **Add repository** and enter:
+On a rooted TV, run Homebrew Channel as root. Open **Add repository** and enter this address.
 
 ```
-https://mm.afonsojramos.me
+https://raw.githubusercontent.com/afonsojramos/magic-mapper-webos/feed/repo.json
 ```
 
-That address redirects to the index attached to the newest release, so it keeps working as new
-versions ship. The release asset it resolves to also works directly if a client cannot follow
-redirects:
+Find Magic Mapper in the app list. Homebrew Channel checks this repository for updates.
 
-```
-https://github.com/afonsojramos/magic-mapper-webos/releases/latest/download/repo.json
-```
+If you added `mm.afonsojramos.me` or the GitHub Releases URL, replace it with the address above.
+Older versions of Homebrew Channel can block the redirected download. The direct address serves
+the index with cross-origin access enabled.
 
-Magic Mapper then appears in the app list and updates alongside everything else Homebrew Channel
-manages.
+### webOS 4
+
+Version 2 uses Rust and SDL-webOS. It runs without Chromium or Python. The 2.2.0 package passed
+static compatibility checks for webOS 4.4.2 and 4.10.0. We have not tested installation, launch,
+or remote input on webOS 4 hardware.
 
 ## Manual installation
 
@@ -360,7 +358,8 @@ generated `CHANGELOG.md`, and tags the release once that pull request is merged.
 Release Please tracks the version in `version.txt` and its release manifest. CI passes the
 tag to the packager through `RELEASE_TAG`. The packager writes the version into the IPK,
 package metadata and feed without changing the source `appinfo.json`. CI uploads the IPK,
-manifest, `repo.json` and icon to the release.
+manifest, `repo.json`, and icon to the release. For the latest release, CI also copies the
+verified index to the `feed` branch. That branch contains only `repo.json`.
 
 ### Publish a Rust library
 
