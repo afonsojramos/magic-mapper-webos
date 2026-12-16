@@ -24,6 +24,10 @@ jobs:
       - run: mbx --version
       - run: mbx xtask sdk
       - run: mbx xtask check
+      - run: mbx doc --locked --no-deps -p magic-mapper-core -p magic-mapper-webos
+        env:
+          RUSTDOCFLAGS: -Dwarnings
+      - run: mbx package --locked -p magic-mapper-core -p magic-mapper-webos
       - run: xvfb-run -a mbx xtask test-native
       - run: mbx xtask package
 
