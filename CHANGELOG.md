@@ -2,6 +2,9 @@
 
 ## [2.1.0](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.0.0...v2.1.0) (2026-12-16)
 
+Press a remote button to see its key code and whether it uses Bluetooth or IR. You can now map
+unnamed keys, play media from a URL, and show the current display mode. Under **Devices & automation**,
+use **Call a Luna service** to control the screen, volume, mute, or notifications.
 
 ### Features
 
