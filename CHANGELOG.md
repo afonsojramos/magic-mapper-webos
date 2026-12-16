@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.3.0](https://github.com/afonsojramos/magic-mapper-webos/compare/v1.2.1...v1.3.0) (2026-12-16)
+
+
+### Features
+
+* add the native SDL2 remote button editor ([7d88e34](https://github.com/afonsojramos/magic-mapper-webos/commit/7d88e348c92cd54cb246fb891001a92fdc79855e))
+* run the mapper as a native daemon with a Rust controller ([b8a2ff7](https://github.com/afonsojramos/magic-mapper-webos/commit/b8a2ff7f913d3e0b2ae3c0f3c44880d4bd4733fb))
+* share the Rust mapping engine and webOS input handling ([cfb4ab8](https://github.com/afonsojramos/magic-mapper-webos/commit/cfb4ab828c5493188165c82fb99956a9fa446408))
+
 ## [1.2.1](https://github.com/afonsojramos/magic-mapper-webos/compare/v1.2.0...v1.2.1) (2026-12-08)
 
 
