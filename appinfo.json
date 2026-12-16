@@ -2,8 +2,8 @@
   "id": "com.github.afonsojramos.magicmapper",
   "version": "1.1.1",
   "vendor": "Afonso Ramos",
-  "type": "web",
-  "main": "index.html",
+  "type": "native",
+  "main": "magic-mapper",
   "title": "Magic Mapper",
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",
@@ -11,6 +11,7 @@
   "iconColor": "#e8ff48",
   "splashBackground": "splash.png",
   "uiRevision": 2,
-  "disableBackHistoryAPI": true,
-  "requiredPermissions": ["application.operation"]
+  "requiredPermissions": ["application.operation"],
+  "resolution": "1920x1080",
+  "requiredACG": ["application.launcher", "application.query", "lunabus.query"]
 }
