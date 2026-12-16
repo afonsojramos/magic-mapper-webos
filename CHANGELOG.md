@@ -1,7 +1,10 @@
 # Changelog
 
-## [1.3.0](https://github.com/afonsojramos/magic-mapper-webos/compare/v1.2.1...v1.3.0) (2026-12-16)
+## [2.0.0](https://github.com/afonsojramos/magic-mapper-webos/compare/v1.2.1...v2.0.0) (2026-12-16)
 
+Magic Mapper now runs natively on rooted LG TVs. Install the ARM package over your existing
+installation to keep your mappings and settings. The editor and background mapper no longer
+require Python. Homebrew Channel still needs root access.
 
 ### Features
 

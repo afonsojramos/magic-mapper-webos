@@ -40,7 +40,8 @@ one-level-at-a-time Back navigation.
 On an LG C3 running webOS 25 (internal 10.3.1), an isolated native build displayed the editor,
 listed installed apps, discovered simulated presses on both Bluetooth and IR input devices, and
 opened Luma four times from the red button, including three rapid relaunches. These checks used a
-separate app ID and temporary state. They did not exercise an in-place upgrade or cold boot.
+separate app ID and temporary state. A separate in-place upgrade from 1.1.3 preserved all seven saved
+mappings and the mapper settings. Cold boot remains untested.
 
 On webOS 10, the TV can ignore launch requests during Luma startup. For a plain Luma launch, the
 mapper waits until the current Luma process is 3.2 seconds old and drops the request if another app
@@ -170,7 +171,7 @@ Use the controller to supply a complete custom configuration.
 
 ### Using the mapper from a launcher
 
-Luma builds with **Settings → System → Remote button** can use the installed mapper.
+Luma builds with **Settings → System → Open Luma with** can use the installed mapper.
 `mapperctl luma-shortcut status` reports the assigned button. Pass a color or supported
 app button to move the shortcut, or `off` to remove it. The controller returns
 `"button":"conflict"` if another mapping owns the button. If Luma already runs its own
