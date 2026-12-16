@@ -2,13 +2,15 @@
 
 ## [2.2.0](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.1.0...v2.2.0) (2026-12-16)
 
+Assign separate actions to single, long and double presses. Use **App rules** to change what a
+button does in a particular app. Try an action before saving, or use the Home Assistant preset
+to send a webhook. **Settings → Backup and restore** saves your mappings on the TV.
 
 ### Features
 
 * **core:** resolve per-app press gestures and validate more Luna controls ([8c7d16a](https://github.com/afonsojramos/magic-mapper-webos/commit/8c7d16a2121edd33a66e1abb377a5e3f1fef9cc5))
 * **runtime:** dispatch gestures and share mapper controls with launchers ([5cf4b65](https://github.com/afonsojramos/magic-mapper-webos/commit/5cf4b65859acaf70116240edea6f00d299dea1f7))
 * **ui:** edit gestures and app rules, test actions and restore backups ([bd5943f](https://github.com/afonsojramos/magic-mapper-webos/commit/bd5943f531268a683e8430546f25147f1ddad557))
-
 
 ### Bug Fixes
 
