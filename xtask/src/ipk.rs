@@ -2,7 +2,38 @@
 //! an allowlist so old build products cannot enter an update.
 use crate::Result;
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
-use std::{collections::BTreeMap, io::Read, path::Path};
+use std::{
+    collections::BTreeMap, ffi::OsString, io::Read, path::Path, process::Command, time::UNIX_EPOCH,
+};
+
+// webOS rejects packages where every data entry has a zero mtime. Use one
+// source timestamp for both archives so rebuilding never reads the clock.
+fn source_mtime(root: &Path, epoch: Option<OsString>) -> Result<u64> {
+    let mtime = if let Some(value) = epoch {
+        value
+            .to_str()
+            .and_then(|s| s.parse::<u64>().ok())
+            .ok_or("Invalid SOURCE_DATE_EPOCH")?
+    } else if root.join(".git").exists() {
+        let output = crate::command(
+            Command::new("git")
+                .current_dir(root)
+                .args(["log", "-1", "--format=%ct"]),
+            10,
+        )?;
+        std::str::from_utf8(&output.stdout)?.trim().parse()?
+    } else {
+        root.join("Cargo.toml")
+            .metadata()?
+            .modified()?
+            .duration_since(UNIX_EPOCH)?
+            .as_secs()
+    };
+    if mtime == 0 {
+        return Err("webOS requires a positive timestamp. Set SOURCE_DATE_EPOCH to a positive Unix timestamp.".into());
+    }
+    Ok(mtime)
+}
 
 #[derive(Default)]
 pub struct Files(BTreeMap<String, (u32, Vec<u8>)>);
@@ -30,7 +61,7 @@ impl Files {
         self.0.values().map(|(_, data)| data.len()).sum()
     }
 
-    fn encode(&self) -> Result<Vec<u8>> {
+    fn encode(&self, mtime: u64) -> Result<Vec<u8>> {
         let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::best()));
         for (path, (mode, data)) in &self.0 {
             let mut h = tar::Header::new_ustar();
@@ -43,7 +74,7 @@ impl Files {
             h.set_size(data.len() as u64);
             h.set_uid(0);
             h.set_gid(0);
-            h.set_mtime(0);
+            h.set_mtime(mtime);
             tar.append_data(&mut h, path, data.as_slice())?;
         }
         Ok(tar.into_inner()?.finish()?)
@@ -58,6 +89,9 @@ impl Files {
             let mut actual = vec![];
             entry.read_to_end(&mut actual)?;
             let kind = entry.header().entry_type();
+            if entry.header().mtime()? == 0 {
+                return Err(format!("Zero timestamp for {path}").into());
+            }
             if entry.path()?.as_ref() != Path::new(path)
                 || entry.header().mode()? != *mode
                 || !(if path.ends_with('/') {
@@ -80,11 +114,13 @@ impl Files {
 }
 
 pub fn build(control: &Files, data: &Files) -> Result<Vec<u8>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mtime = source_mtime(root, std::env::var_os("SOURCE_DATE_EPOCH"))?;
     let mut archive = ar::Builder::new(Vec::new());
     for (name, bytes) in [
         ("debian-binary", b"2.0\n".to_vec()),
-        ("control.tar.gz", control.encode()?),
-        ("data.tar.gz", data.encode()?),
+        ("control.tar.gz", control.encode(mtime)?),
+        ("data.tar.gz", data.encode(mtime)?),
     ] {
         let mut h = ar::Header::new(name.as_bytes().to_vec(), bytes.len() as u64);
         h.set_mode(0o100644);
@@ -118,6 +154,37 @@ pub fn verify(bytes: &[u8], control: &Files, data: &Files) -> Result<()> {
         return Err("Unexpected IPK member".into());
     }
     Ok(())
+}
+
+#[test]
+fn source_epoch_overrides_exported_tree_timestamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert_eq!(
+        source_mtime(root, Some("1700000000".into())).unwrap(),
+        1_700_000_000
+    );
+    for bad in ["0", "-1", "invalid"] {
+        assert!(source_mtime(root, Some(bad.into())).is_err());
+    }
+    let manifest = std::fs::File::create(root.join("Cargo.toml")).unwrap();
+    let modified = manifest.metadata().unwrap().modified().unwrap();
+    assert_eq!(
+        source_mtime(root, None).unwrap(),
+        modified.duration_since(UNIX_EPOCH).unwrap().as_secs()
+    );
+}
+
+#[test]
+fn tar_entries_use_source_time_and_reject_zero() {
+    let mut files = Files::default();
+    files.add("usr/palm/app", vec![42], true).unwrap();
+    let bytes = files.encode(1_700_000_000).unwrap();
+    let mut archive = tar::Archive::new(GzDecoder::new(bytes.as_slice()));
+    for entry in archive.entries().unwrap() {
+        assert_eq!(entry.unwrap().header().mtime().unwrap(), 1_700_000_000);
+    }
+    assert!(files.verify(files.encode(0).unwrap().as_slice()).is_err());
 }
 
 #[test]
