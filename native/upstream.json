@@ -1,7 +1,7 @@
 {
   "repository": "andrewfraley/magic_mapper",
-  "version": "1.1.0",
-  "commit": "25736dccbc87e7101259c065ec8a2bb3b5983674",
+  "version": "1.3.0",
+  "commit": "7a63629d8d6b4d0b845a73db0430f78149378b46",
   "path": "magic_mapper.py",
-  "sha256": "36839ef0468c094ea64e0c3fc8811c701fb8f7961ff7f6b905a41c39c58232f0"
+  "sha256": "d40f99ed8fa6df9259a32c6ea79071f5b5938d836c2f5a482c7aa55a6079397e"
 }

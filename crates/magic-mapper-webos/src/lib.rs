@@ -1,9 +1,12 @@
 //! Native webOS adapter for the portable Magic Mapper rules.
 mod actions;
+mod display;
+mod luna_call;
 mod process;
 mod relaunch;
 mod tv;
 pub use actions::{Services, execute, toast};
+use luna_call::call_luna;
 pub use magic_mapper_core as core;
 pub use relaunch::prepare_luma_launch;
 pub use tv::{Tv, luna_args, luna_reply};

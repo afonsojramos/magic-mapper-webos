@@ -6,7 +6,7 @@ redirect a button without editing JSON over SSH.
 ![Magic Mapper remote buttons screen](assets/screenshots/remote-buttons.png)
 
 This independent Homebrew app implements the button and action rules of
-[Magic Mapper](https://github.com/andrewfraley/magic_mapper) 1.1.0. The app uses Rust and SDL-webOS.
+[Magic Mapper](https://github.com/andrewfraley/magic_mapper) 1.3.0. The app uses Rust and SDL-webOS.
 
 ## What it can do
 
@@ -14,7 +14,8 @@ This independent Homebrew app implements the button and action rules of
 - Select any of the 54 named buttons under **Settings → Choose a button by name**. To copy Back or a
   key missing from your remote, use **Everyday actions → Copy a button by name**.
 - Disable branded shortcuts such as Netflix, Prime Video, Disney+, Rakuten TV, or Alexa.
-- Open any app installed on the TV.
+- Open an installed app or play a video, audio file, or image from an HTTP or HTTPS URL.
+- Show the current app or input, resolution, refresh rate, and dynamic range when available.
 - Make one remote button behave like another.
 - Adjust OLED light, energy saving, eye comfort, Dynamic Tone Mapping, and screen power.
 - Send IR, HDMI-CEC, TCP, and webhook commands, toggle PicCap, or toggle Bluetooth.
@@ -27,6 +28,57 @@ The supported actions are available through remote-friendly screens with strict 
 one-level-at-a-time Back navigation.
 
 ![Magic Mapper action catalogue](assets/screenshots/action-catalog.png)
+
+### Identify a regional remote button
+
+Press the actual key during discovery. The screen shows its numeric code and whether it came from
+Bluetooth or IR. A suggested brand can differ from the label on your remote. The mapper uses the
+code for both transports. For example, an unnamed key with code 1040 is saved as `code_1040`.
+Known keys keep their existing names. Power and pointer events are excluded from discovery.
+
+### Trigger a Home Assistant automation
+
+1. Create a Home Assistant automation with a webhook trigger. Keep it local and allow POST.
+2. Add the action you want, such as pressing a button entity with `button.press`.
+3. Map a remote key to **Devices & automation → Call a URL**. Choose **POST** and enter
+   `http://homeassistant.local:8123/api/webhook/<webhook-id>` using your server address and webhook ID.
+4. Save the mapping and press the key. Check the automation trace in Home Assistant.
+
+The TV must be able to reach the server. Keep the webhook ID private. Anyone who can reach the
+webhook and knows its URL can trigger the automation. No Home Assistant access token is needed.
+
+### Call a Luna service
+
+Under **Devices & automation → Call a Luna service**, choose a method and edit its JSON payload.
+The mapper runs as root, so it accepts only the following methods and fields. It cannot run arbitrary
+shell commands from a mapping.
+
+| Method | Payload |
+| --- | --- |
+| `luna://com.webos.service.tvpower/power/turnOnScreen` | `{}` |
+| `luna://com.webos.service.tvpower/power/turnOffScreen` | `{}` |
+| `luna://com.webos.notification/createToast` | `{"message":"Hello"}` (1 to 512 bytes) |
+| `luna://com.webos.audio/setVolume` | `{"volume":20}` (integer from 0 to 100) |
+| `luna://com.webos.audio/setMute` | `{"mute":true}` (true or false) |
+
+For example, this controller configuration assigns volume 20 to Red and plays a video on Green.
+
+```json
+{
+  "red": {
+    "function": "luna_call",
+    "inputs": {"endpoint": "luna://com.webos.audio/setVolume", "payload": {"volume": 20}}
+  },
+  "green": {
+    "function": "play_media",
+    "inputs": {"url": "https://example.org/video.mp4", "media_type": "VIDEO"}
+  }
+}
+```
+
+Media types are `VIDEO` (default), `AUDIO`, and `IMAGE`. Player selection follows upstream's
+estimate for webOS 5 and 6. **Picture & screen → Show display info** uses `show_display_info`
+with no inputs.
 
 ## Requirements
 
@@ -244,8 +296,8 @@ example, this mapping opens Luma with the red button.
 `mbx xtask check` compares the Rust implementation with results recorded from the Python mapper. The
 fixtures in `crates/magic-mapper-core/tests/python-rules.json` cover button codes, validation, app
 conditions and discovery. The two `python-webos*.json` fixtures in `crates/magic-mapper-webos/tests`
-record service calls for all 17 actions on simulated webOS 4 and 10 devices. Each row represents one
-case.
+record service calls for the 19 shared actions on simulated webOS 4 and 10 devices. Separate tests
+cover the native Luna action and its allowed payloads.
 
 The reference uses the managed runtime at
 [47b0f2a](https://github.com/afonsojramos/magic-mapper-webos/tree/47b0f2ae66b097b0074e6820dcdbc6a800ed5bd0/runtime)

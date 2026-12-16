@@ -89,7 +89,7 @@ impl Action {
                     .ok_or("App condition must be text")
             })
             .transpose()?;
-        let inputs = obj.get("inputs").cloned().unwrap_or_else(|| json!({}));
+        let mut inputs = obj.get("inputs").cloned().unwrap_or_else(|| json!({}));
         let fields = schema["inputs"].as_array().unwrap();
         if inputs
             .as_object()
@@ -98,6 +98,18 @@ impl Action {
             .any(|key| !fields.iter().any(|f| f["name"] == key.as_str()))
         {
             return Err(format!("Unknown input for {function}"));
+        }
+        if function == "play_media" {
+            if let Some(kind) = inputs["media_type"].as_str() {
+                inputs["media_type"] = Value::String(kind.to_ascii_uppercase());
+            }
+            let url = inputs["url"].as_str().unwrap_or_default();
+            if !valid_media_url(url) {
+                return Err("Enter an HTTP or HTTPS media URL with a host".into());
+            }
+        }
+        if function == "luna_call" {
+            luna_endpoint(&inputs)?;
         }
         for field in fields {
             let key = field["name"].as_str().unwrap();
@@ -115,6 +127,49 @@ impl Action {
             app,
         })
     }
+}
+
+fn valid_media_url(url: &str) -> bool {
+    if url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return false;
+    }
+    let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.starts_with('[') {
+        return authority.parse::<std::net::SocketAddrV6>().is_ok()
+            || authority
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .is_some_and(|host| host.parse::<std::net::Ipv6Addr>().is_ok());
+    }
+    let host = match authority.split_once(':') {
+        Some((host, port))
+            if !port.is_empty()
+                && port.bytes().all(|c| c.is_ascii_digit())
+                && port.parse::<u16>().is_ok() =>
+        {
+            host
+        }
+        Some(_) => return false,
+        None => authority,
+    };
+    host.strip_suffix('.')
+        .unwrap_or(host)
+        .split('.')
+        .all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        })
 }
 
 fn valid_input(field: &Value, v: &Value) -> bool {
@@ -199,5 +254,51 @@ impl Config {
             })
             .cloned()
             .collect()
+    }
+}
+
+// The mapper runs as root. Only dispatch exact service methods with their own
+// payload schema, even if a future catalog entry exposes another method.
+pub fn luna_endpoint(inputs: &Value) -> Result<&'static str, String> {
+    let payload = inputs["payload"]
+        .as_object()
+        .ok_or("Expected a JSON object")?;
+    match inputs["endpoint"].as_str() {
+        Some("luna://com.webos.service.tvpower/power/turnOnScreen") if payload.is_empty() => {
+            Ok("com.webos.service.tvpower/power/turnOnScreen")
+        }
+        Some("luna://com.webos.service.tvpower/power/turnOffScreen") if payload.is_empty() => {
+            Ok("com.webos.service.tvpower/power/turnOffScreen")
+        }
+        Some("luna://com.webos.notification/createToast") => {
+            if payload.len() == 1
+                && inputs["payload"]["message"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty() && s.len() <= 512 && !s.contains('\0'))
+            {
+                Ok("com.webos.notification/createToast")
+            } else {
+                Err("Use a message of 1 to 512 bytes".into())
+            }
+        }
+        Some("luna://com.webos.audio/setVolume") => {
+            if payload.len() == 1
+                && inputs["payload"]["volume"]
+                    .as_u64()
+                    .is_some_and(|n| n <= 100)
+            {
+                Ok("com.webos.audio/setVolume")
+            } else {
+                Err("Use a whole number from 0 to 100 for volume".into())
+            }
+        }
+        Some("luna://com.webos.audio/setMute") => {
+            if payload.len() == 1 && inputs["payload"]["mute"].is_boolean() {
+                Ok("com.webos.audio/setMute")
+            } else {
+                Err("Use true or false for mute".into())
+            }
+        }
+        _ => Err("Choose a supported method and use {} for screen controls".into()),
     }
 }

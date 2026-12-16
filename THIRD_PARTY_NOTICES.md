@@ -7,7 +7,7 @@
 - License: MIT
 - Pinned source: `native/upstream.json`
 
-The native button table and action behavior derive from Magic Mapper 1.1.0. The package includes the
+The native button table and action behavior derive from Magic Mapper 1.3.0. The package includes the
 upstream copyright and MIT license in `LICENSE`.
 
 ## Luma

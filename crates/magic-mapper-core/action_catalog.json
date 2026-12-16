@@ -399,6 +399,60 @@
           "default": true
         }
       ]
+    },
+    {
+      "id": "play_media",
+      "category": "common",
+      "title": "Play media from a URL",
+      "summary": "Open a video, audio file, or image in the TV's player.",
+      "editor": "fields",
+      "inputs": [
+        { "name": "url", "label": "Media URL", "type": "url", "required": true },
+        {
+          "name": "media_type",
+          "label": "Media type",
+          "type": "choice",
+          "default": "VIDEO",
+          "options": [
+            { "value": "VIDEO", "label": "Video" },
+            { "value": "AUDIO", "label": "Audio" },
+            { "value": "IMAGE", "label": "Image" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "show_display_info",
+      "category": "picture",
+      "title": "Show display info",
+      "summary": "Show the current app, video signal, and picture settings.",
+      "editor": "instant",
+      "inputs": []
+    },
+    {
+      "id": "luna_call",
+      "category": "automation",
+      "title": "Call a Luna service",
+      "summary": "Control the screen, sound, or notifications on this TV.",
+      "editor": "fields",
+      "warning": "The mapper runs as root. Only listed methods and their supported fields are allowed.",
+      "inputs": [
+        {
+          "name": "endpoint",
+          "label": "Service method",
+          "type": "choice",
+          "required": true,
+          "default": "luna://com.webos.service.tvpower/power/turnOnScreen",
+          "options": [
+            { "value": "luna://com.webos.service.tvpower/power/turnOnScreen", "label": "Turn screen on", "example": {} },
+            { "value": "luna://com.webos.service.tvpower/power/turnOffScreen", "label": "Turn screen off", "example": {} },
+            { "value": "luna://com.webos.notification/createToast", "label": "Show a message", "example": {"message":"Hello"} },
+            { "value": "luna://com.webos.audio/setVolume", "label": "Set volume", "example": {"volume":20} },
+            { "value": "luna://com.webos.audio/setMute", "label": "Set mute", "example": {"mute":true} }
+          ]
+        },
+        { "name": "payload", "label": "Payload (JSON)", "type": "object", "required": true, "default": {}, "multiline": true }
+      ]
     }
   ]
 }

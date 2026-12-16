@@ -61,6 +61,7 @@ fn service_calls_match_recorded_python_actions() {
         .unwrap()
         .iter()
         .map(|action| action["id"].as_str().unwrap())
+        .filter(|id| *id != "luna_call")
         .collect();
     let mut versions = Vec::new();
     for fixture in [
@@ -102,6 +103,26 @@ fn every_catalog_action_uses_its_tv_contract() {
     };
     let cases = [
         ("disabled", json!({}), json!([])),
+        (
+            "play_media",
+            json!({"url":"https://example.test/image.jpg","media_type":"image"}),
+            json!([["com.webos.applicationManager/launch", {"id":"com.webos.app.mediadiscovery","params":{"payload":[{"fullPath":"https://example.test/image.jpg","mediaType":"IMAGE","deviceType":"DMR"}]}}]]),
+        ),
+        (
+            "show_display_info",
+            json!({}),
+            json!([
+                ["com.webos.service.applicationmanager/getForegroundAppInfo",{}],
+                ["com.webos.service.applicationmanager/getAppInfo",{"id":""}],
+                ["com.webos.service.videooutput/getStatus",{}],
+                ["com.webos.notification/createToast",{"message":"No video info"}]
+            ]),
+        ),
+        (
+            "luna_call",
+            json!({"endpoint":"luna://com.webos.notification/createToast","payload":{"message":"Hello"}}),
+            json!([["com.webos.notification/createToast",{"message":"Hello"}]]),
+        ),
         (
             "launch_app",
             json!({"app_id":"a","params":{"target":"abc"}}),

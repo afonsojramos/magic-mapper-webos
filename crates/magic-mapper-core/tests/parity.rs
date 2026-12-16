@@ -20,7 +20,7 @@ fn every_button_can_be_a_source_and_target() {
 #[test]
 fn schemas_cover_catalog_and_reject_invalid_values() {
     let actions = catalog()["actions"].as_array().unwrap();
-    assert_eq!(actions.len(), 17);
+    assert_eq!(actions.len(), 20);
     for action in actions {
         let mut inputs = json!({});
         for field in action["inputs"].as_array().unwrap() {
@@ -171,4 +171,75 @@ fn matches_recorded_python_rules() {
         let parsed = serde_json::from_value::<Settings>(row[0].clone()).ok();
         assert_eq!(json!(parsed), row[1], "{row}");
     }
+}
+
+#[test]
+fn media_urls_and_types_are_validated() {
+    let parse = |url: &str, kind: &str| {
+        Action::parse(&json!({"function":"play_media","inputs":{"url":url,"media_type":kind}}))
+    };
+    for url in [
+        "file:///tmp/test",
+        "https://",
+        "http:///path",
+        "https://?q",
+        "https://bad host",
+        "https://example.org../video.mp4",
+        "http://:9000",
+        "http://host:65536",
+        "http://[::1",
+        "http://host/\n",
+    ] {
+        assert!(parse(url, "VIDEO").is_err(), "{url}");
+    }
+    assert!(parse("https://example.test", "text").is_err());
+    assert!(parse("http://[::1]:8090/a.mp4", "VIDEO").is_ok());
+    assert!(parse("https://example.org./video.mp4", "VIDEO").is_ok());
+    assert_eq!(
+        parse("http://localhost:9000/test", "Audio")
+            .unwrap()
+            .inputs()["media_type"],
+        "AUDIO"
+    );
+}
+
+#[test]
+fn luna_requires_exact_methods_and_payload_shapes() {
+    let parse = |endpoint: &str, payload| {
+        Action::parse(
+            &json!({"function":"luna_call","inputs":{"endpoint":endpoint,"payload":payload}}),
+        )
+    };
+    let entry = catalog()["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "luna_call")
+        .unwrap();
+    for option in entry["inputs"][0]["options"].as_array().unwrap() {
+        let endpoint = option["value"].as_str().unwrap();
+        let mut payload = option["example"].clone();
+        let action = parse(endpoint, payload.clone()).unwrap();
+        assert_eq!(
+            magic_mapper_core::luna_endpoint(action.inputs()).unwrap(),
+            endpoint.strip_prefix("luna://").unwrap()
+        );
+        assert!(parse(&format!("{endpoint}/"), payload.clone()).is_err());
+        payload["extra"] = json!(true);
+        assert!(parse(endpoint, payload).is_err());
+    }
+    for volume in [json!(-1), json!(101), json!(1.5), json!("5")] {
+        assert!(parse("luna://com.webos.audio/setVolume", json!({"volume":volume})).is_err());
+    }
+    assert!(parse("luna://com.webos.audio/setMute", json!({"mute":1})).is_err());
+    for message in [" ", "bad\0message", &"a".repeat(513)] {
+        assert!(
+            parse(
+                "luna://com.webos.notification/createToast",
+                json!({"message":message})
+            )
+            .is_err()
+        );
+    }
+    assert!(parse("luna://unknown/method", json!({})).is_err());
 }

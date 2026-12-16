@@ -59,6 +59,9 @@ pub fn execute(tv: &impl Services, action: &Action) -> Result<()> {
     };
     match action.function() {
         "disabled"=>Ok(()),
+        "play_media"=>crate::display::play_media(tv,v),
+        "show_display_info"=>crate::display::show_display_info(tv),
+        "luna_call"=>crate::call_luna(tv,v),
         "launch_app"=>{
             let mut payload=json!({"id":v["app_id"]});
             if v["params"].as_object().is_some_and(|p|!p.is_empty()){payload["params"]=v["params"].clone();}
