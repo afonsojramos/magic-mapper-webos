@@ -10,7 +10,7 @@ license = "MIT"
 repository = "https://github.com/afonsojramos/magic-mapper-webos"
 
 [workspace.dependencies]
-magic-mapper-core = { path = "crates/magic-mapper-core", version = "0.1.0" }
+magic-mapper-core = { path = "crates/magic-mapper-core", version = "0.1.1" }
 magic-mapper-webos = { path = "crates/magic-mapper-webos", version = "0.1.0" }
 magic-mapper-runtime = { path = "crates/magic-mapper-runtime" }
 serde = { version = "1", features = ["derive"] }

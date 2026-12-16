@@ -1,6 +1,6 @@
 [package]
 name = "magic-mapper-core"
-version = "0.1.0"
+version = "0.1.1"
 description = "Parse LG Magic Remote mappings and route button events without device access"
 repository.workspace = true
 readme = "README.md"

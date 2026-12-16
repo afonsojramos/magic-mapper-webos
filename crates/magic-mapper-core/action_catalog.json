@@ -448,7 +448,10 @@
             { "value": "luna://com.webos.service.tvpower/power/turnOffScreen", "label": "Turn screen off", "example": {} },
             { "value": "luna://com.webos.notification/createToast", "label": "Show a message", "example": {"message":"Hello"} },
             { "value": "luna://com.webos.audio/setVolume", "label": "Set volume", "example": {"volume":20} },
-            { "value": "luna://com.webos.audio/setMute", "label": "Set mute", "example": {"mute":true} }
+            { "value": "luna://com.webos.audio/setMute", "label": "Set mute", "example": {"mute":true} },
+            { "value": "luna://com.webos.audio/volumeUp", "label": "Volume up", "example": {} },
+            { "value": "luna://com.webos.audio/volumeDown", "label": "Volume down", "example": {} },
+            { "value": "luna://com.webos.settingsservice/setSystemSettings", "label": "Set picture backlight", "example": {"category":"picture","settings":{"backlight":50}} }
           ]
         },
         { "name": "payload", "label": "Payload (JSON)", "type": "object", "required": true, "default": {}, "multiline": true }

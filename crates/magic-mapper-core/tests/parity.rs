@@ -228,6 +228,23 @@ fn luna_requires_exact_methods_and_payload_shapes() {
         payload["extra"] = json!(true);
         assert!(parse(endpoint, payload).is_err());
     }
+    let picture = "luna://com.webos.settingsservice/setSystemSettings";
+    for settings in [
+        json!({"backlight":0,"other":true}),
+        json!({"backlight":101}),
+        json!({"backlight":-1}),
+        json!({"backlight":"1"}),
+        json!({"other":1}),
+    ] {
+        assert!(parse(picture, json!({"category":"picture","settings":settings})).is_err());
+    }
+    assert!(
+        parse(
+            picture,
+            json!({"category":"other","settings":{"backlight":20}})
+        )
+        .is_err()
+    );
     for volume in [json!(-1), json!(101), json!(1.5), json!("5")] {
         assert!(parse("luna://com.webos.audio/setVolume", json!({"volume":volume})).is_err());
     }
