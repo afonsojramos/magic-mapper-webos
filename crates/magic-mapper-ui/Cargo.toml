@@ -11,7 +11,7 @@ name = "magic-mapper"
 path = "src/main.rs"
 
 [dependencies]
-magic-mapper-core.workspace = true
+magic-mapper-runtime.workspace = true
 serde_json.workspace = true
 libc.workspace = true
 sdl2 = { version = "0.38", features = ["use-pkgconfig"] }

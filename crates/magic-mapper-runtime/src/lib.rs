@@ -2,10 +2,12 @@
 
 mod controller;
 mod daemon;
+pub mod editor;
 mod foreground;
 mod legacy;
 mod store;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use store::Store;
@@ -16,6 +18,39 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub struct Runtime(Store);
 
 impl Runtime {
+    /// Host the daemon in Luma's helper. The launcher owns its startup hook.
+    pub fn embedded() -> Result<Self> {
+        Self::embedded_with_hook(store::LUMA_HOOK)
+    }
+
+    /// Connect a launcher with its own fixed init.d filename and executable.
+    /// Both the controller and daemon entry point must select the same hook.
+    pub fn embedded_with_hook(hook: &str) -> Result<Self> {
+        Self::host(Store::new(None, std::env::current_exe()?)?, hook)
+    }
+
+    /// Use a trusted desktop mapperctl to exercise the embedded daemon protocol.
+    pub fn embedded_preview(directory: PathBuf, controller: PathBuf) -> Result<Self> {
+        Self::host(
+            Store::new(Some(directory), controller.canonicalize()?)?,
+            store::LUMA_HOOK,
+        )
+    }
+
+    fn host(mut store: Store, hook: &str) -> Result<Self> {
+        store::validate_host_hook(hook)?;
+        store.host_hook = Some(hook.to_owned());
+        Self::connect(store)
+    }
+
+    /// Run only in the dedicated `mapper-daemon` child of an embedded launcher.
+    pub fn run_daemon(&self) -> Result<Value> {
+        if self.0.host_hook.is_none() {
+            return Err("Expected an embedded mapper".into());
+        }
+        daemon::run(&self.0)
+    }
+
     /// Connect to the native mapper on a rooted TV.
     pub fn installed() -> Result<Self> {
         let path = format!(
@@ -42,6 +77,42 @@ impl Runtime {
 
     pub fn status(&self) -> Result<Value> {
         controller::status(&self.0)
+    }
+
+    /// Installed, visible apps that a mapping can open.
+    pub fn apps(&self) -> Result<Value> {
+        Ok(controller::handle(&self.0, "apps", None)?["apps"].take())
+    }
+
+    pub fn capabilities(&self) -> Result<Value> {
+        Ok(controller::handle(&self.0, "capabilities", None)?["capabilities"].take())
+    }
+
+    /// Return the latest 8,000 bytes of the mapper log as text.
+    pub fn logs(&self) -> Result<String> {
+        let response = controller::handle(&self.0, "logs", None)?;
+        Ok(response["log"]
+            .as_str()
+            .ok_or("Missing mapper log")?
+            .to_owned())
+    }
+
+    /// Replace all mappings and start the mapper. Use [Self::edit] for one key.
+    pub fn configure(&self, mappings: &Value) -> Result<Value> {
+        self.update("configure", mappings)
+    }
+
+    /// Merge a settings patch and start the mapper.
+    pub fn configure_settings(&self, patch: &Value) -> Result<Value> {
+        self.update("configure-settings", patch)
+    }
+
+    fn update(&self, cmd: &str, value: &Value) -> Result<Value> {
+        controller::handle(
+            &self.0,
+            cmd,
+            Some(&STANDARD.encode(serde_json::to_vec(value)?)),
+        )
     }
 
     /// Validate one action, executing it immediately on TV without editing any mapping.
@@ -87,13 +158,8 @@ impl Runtime {
     /// Only replace a binding if it still matches the editor's last snapshot.
     /// Use JSON null for an absent binding. Check the returned `stale` flag.
     pub fn edit(&self, key: &str, previous: &Value, binding: &Value) -> Result<Value> {
-        use base64::{Engine as _, engine::general_purpose::STANDARD};
         let edit = json!({"key":key,"previous":previous,"binding":binding});
-        controller::handle(
-            &self.0,
-            "edit-button",
-            Some(&STANDARD.encode(serde_json::to_vec(&edit)?)),
-        )
+        self.update("edit-button", &edit)
     }
 
     /// Manage only Luma's tagged shortcut, preserving existing user mappings.
@@ -102,9 +168,17 @@ impl Runtime {
     }
 }
 
+/// Dispatch Luma's fixed `mapper-daemon` command in a dedicated child process.
+pub fn run_embedded_daemon() -> Result<Value> {
+    Runtime::embedded()?.run_daemon()
+}
+
 /// Entry point for the standalone mapperctl executable, including its daemon child.
 pub fn run_controller(preview: Option<PathBuf>, cmd: &str, value: Option<&str>) -> Result<Value> {
     let store = Store::new(preview, std::env::current_exe()?)?;
+    if store.preview && cmd == "mapper-daemon" && value.is_none() {
+        return Runtime::host(store, store::LUMA_HOOK)?.run_daemon();
+    }
     if cmd == "daemon" {
         return daemon::run(&store);
     }

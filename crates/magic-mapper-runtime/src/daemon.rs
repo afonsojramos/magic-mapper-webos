@@ -332,7 +332,7 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv) -> Result<()> {
                 Some(Devices::connect(tv.major(), inputs).map_err(input_error)?)
             };
             let metadata: Value = serde_json::from_str(include_str!("../upstream.json"))?;
-            let mut state = json!({"pid":std::process::id(),"active":true,"exclusive":true,"version":env!("CARGO_PKG_VERSION"),
+            let mut state = json!({"pid":std::process::id(),"active":true,"embedded":store.host_hook.is_some(),"exclusive":true,"version":env!("CARGO_PKG_VERSION"),
         "upstreamVersion":metadata["version"],"upstreamCommit":metadata["commit"],"configDigest":digest(&value),
         "inputDevice":devices.as_ref().and_then(|d|d.path(Source::Bluetooth)),
         "outputDevice":devices.as_ref().and_then(Devices::output_path)});
@@ -508,13 +508,30 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv) -> Result<()> {
 }
 
 pub fn run(store: &Store) -> Result<Value> {
-    use std::os::unix::fs::PermissionsExt;
-    let lock = fs::OpenOptions::new()
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut lock = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(store.path("daemon.lock"))?;
+    if !lock.metadata()?.is_file() {
+        return Err("Invalid daemon lock".into());
+    }
     lock.try_lock().map_err(|_| "Mapper is already running")?;
+    // Older standalone daemons leave the file empty. Never truncate another
+    // owner's lock on open.
+    if let Some(owner) = store.last_host()?
+        && store.host_hook.as_ref() != Some(&owner)
+        && store.hooks.join(owner).is_file()
+    {
+        return Err("Another launcher owns the mapper".into());
+    }
+    store.check_host()?;
+    lock.set_len(0)?;
+    if let Some(hook) = &store.host_hook {
+        lock.write_all(hook.as_bytes())?;
+    }
     // SAFETY: this handler only stores to a lock-free atomic flag.
     unsafe {
         libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t);

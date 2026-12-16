@@ -1,7 +1,7 @@
 mod bridge;
 #[cfg(all(target_os = "linux", target_arch = "arm"))]
 mod luna;
-mod model;
+use magic_mapper_runtime::editor as model;
 mod render;
 mod sdl_events;
 #[cfg(all(target_os = "linux", target_arch = "arm"))]
@@ -248,7 +248,7 @@ fn main() -> Result<(), String> {
     let mut display = Display::new(canvas, &creator)?;
     let mut pump = ctx.event_pump()?;
     let bridge = Bridge::new(dir.clone());
-    let mut model = Model::new();
+    let mut model = Model::new().with_log_wrap(render::log_lines);
     let mut dirty = true;
     let mut toast_until = Instant::now();
     let start = Instant::now();

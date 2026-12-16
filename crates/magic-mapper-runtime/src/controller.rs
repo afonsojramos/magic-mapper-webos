@@ -31,16 +31,36 @@ fn signal(store: &Store, command: &str) -> io::Result<()> {
 // Socket delivery is neither proof of readiness nor proof of shutdown.
 // In particular a full datagram queue must never authorize cleanup.
 fn active(store: &Store) -> Result<bool> {
-    let lock = match fs::File::open(store.path("daemon.lock")) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e.into()),
+    let Some(lock) = store.daemon_lock()? else {
+        return Ok(false);
     };
     match lock.try_lock() {
-        Ok(()) => Ok(false),
+        Ok(()) => {
+            lock.unlock()?;
+            Ok(false)
+        }
         Err(fs::TryLockError::WouldBlock) => Ok(true),
         Err(fs::TryLockError::Error(e)) => Err(e.into()),
     }
+}
+
+// Check under the same controller transaction that stops or edits the mapper.
+// The status file can lag behind a failed disk write, so use the daemon lock.
+fn check_owner(store: &Store, cmd: &str) -> Result<()> {
+    let owner = store.last_host()?;
+    if owner != store.host_hook
+        && (active(store)?
+            || owner
+                .as_ref()
+                .is_some_and(|name| store.hooks.join(name).is_file()))
+    {
+        return Err("Another application owns the mapper".into());
+    }
+    // A host can release its own daemon even if its hook has disappeared.
+    if !matches!(cmd, "stop" | "discovery-result") {
+        store.check_host()?;
+    }
+    Ok(())
 }
 
 pub(crate) fn status(store: &Store) -> Result<Value> {
@@ -48,7 +68,7 @@ pub(crate) fn status(store: &Store) -> Result<Value> {
     let mut state = if active {
         read(&store.path(STATUS))?
     } else {
-        json!({"pid":null})
+        json!({"pid":null,"embedded":false})
     };
     state["installed"] = json!(store.installed()?);
     state["active"] = json!(active && state["active"] == true);
@@ -64,7 +84,11 @@ fn spawn(store: &Store, cmd: &str) -> Result<std::process::Child> {
         child.arg("--preview").arg(&store.dir);
     }
     child
-        .arg(cmd)
+        .arg(if cmd == "daemon" && store.host_hook.is_some() {
+            "mapper-daemon"
+        } else {
+            cmd
+        })
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -82,7 +106,7 @@ fn spawn(store: &Store, cmd: &str) -> Result<std::process::Child> {
 }
 
 fn stop(store: &Store) -> Result<bool> {
-    let previous = crate::legacy::stop(store, false)?;
+    let previous = store.host_hook.is_none() && crate::legacy::stop(store, false)?;
     if !active(store)? {
         return Ok(previous);
     }
@@ -109,7 +133,9 @@ fn start(store: &Store) -> Result<bool> {
     if !store.path(SETTINGS).exists() {
         store.save(SETTINGS, &json!(settings))?;
     }
-    crate::legacy::stop(store, false)?;
+    if store.host_hook.is_none() {
+        crate::legacy::stop(store, false)?;
+    }
     remove(&store.path(STATUS))?;
     let mut child = spawn(store, "daemon")?;
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -182,7 +208,7 @@ fn luma_shortcut(store: &Store, value: Option<&str>) -> Result<Value> {
         "alexa",
     ];
     let button = value.ok_or("Missing shortcut")?;
-    if !store.installed()? || !store.hooks.join(HOOK).is_file() {
+    if store.host_hook.is_none() && (!store.installed()? || !store.hooks.join(HOOK).is_file()) {
         return Err("Set up native Magic Mapper first".into());
     }
     let action = json!({"function":"launch_app","inputs":{"app_id":"com.ecklf.luma","app_title":"Luma (remote shortcut)"}});
@@ -197,7 +223,10 @@ fn luma_shortcut(store: &Store, value: Option<&str>) -> Result<Value> {
         return Ok(json!({"button":"conflict"}));
     }
     let running = active(store)?;
-    if !running && ((button == "status" && current.is_some()) || BUTTONS.contains(&button)) {
+    if !running
+        && ((button == "status" && current.is_some())
+            || (store.host_hook.is_none() && BUTTONS.contains(&button)))
+    {
         return Ok(json!({"button":"inactive"}));
     }
     if button == "status" {
@@ -207,6 +236,10 @@ fn luma_shortcut(store: &Store, value: Option<&str>) -> Result<Value> {
         return Err("Invalid shortcut".into());
     }
     if button == current.unwrap_or("off") {
+        if !running && button != "off" {
+            store.check_runtime()?;
+            start(store)?;
+        }
         return Ok(json!({"button":button}));
     }
     let has_siblings =
@@ -233,7 +266,7 @@ fn luma_shortcut(store: &Store, value: Option<&str>) -> Result<Value> {
         }
     }
     Config::parse(&config)?;
-    if running {
+    if running || button != "off" {
         configure(store, CONFIG, &config)?;
     } else {
         store.save(CONFIG, &config)?;
@@ -386,6 +419,7 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
     lock.try_lock()
         .map_err(|_| "Another Magic Mapper operation is in progress")?;
     let _transaction = Transaction(lock);
+    check_owner(store, cmd)?;
     match cmd {
         "export" => {
             let config = store.config()?;
@@ -395,8 +429,11 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
         "import" => return import_mappings(store, value),
         "luma-shortcut" => return luma_shortcut(store, value),
         "install" => {
+            if store.host_hook.is_some() {
+                return Err("The launcher manages its own startup hook".into());
+            }
             store.check_runtime()?;
-            if store.hooks.join("66-luma-shortcut").try_exists()? {
+            if store.has_luma_hook()? {
                 return Err(
                     "Turn off the remote shortcut in Luma Settings before setting up Magic Mapper"
                         .into(),
@@ -421,7 +458,7 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
         }
         "start" | "restart" => {
             store.check_runtime()?;
-            if store.installed()? {
+            if store.host_hook.is_none() && store.installed()? {
                 store.hook()?;
             }
             if cmd == "restart" {

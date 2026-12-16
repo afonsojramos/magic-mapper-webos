@@ -7,24 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Debug)]
-pub enum Request {
-    Status,
-    Install,
-    Start,
-    Stop,
-    Configure(Value),
-    Test(Value),
-    Export,
-    Import(String),
-    Settings(Value),
-    Discover { target: bool },
-    Apps,
-    Logs,
-    Uninstall,
-}
-
-pub type Reply = Result<Value, String>;
+use magic_mapper_runtime::editor::{Reply, Request};
 
 #[cfg(not(all(target_os = "linux", target_arch = "arm")))]
 fn send(dir: &std::path::Path, cmd: &str, arg: &str) -> Reply {

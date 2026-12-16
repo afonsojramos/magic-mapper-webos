@@ -13,6 +13,7 @@ license.workspace = true
 [dependencies]
 magic-mapper-core.workspace = true
 magic-mapper-webos.workspace = true
+serde = {workspace = true, features = ["derive"]}
 serde_json.workspace = true
 libc.workspace = true
 base64 = "0.22"

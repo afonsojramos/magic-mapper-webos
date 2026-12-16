@@ -16,6 +16,7 @@ pub const STATUS: &str = "status.json";
 pub const RESULT: &str = "discover-result.json";
 pub const LOG: &str = "magic-mapper.log";
 pub const HOOK: &str = "z-magic-mapper";
+pub const LUMA_HOOK: &str = "66-luma-shortcut";
 pub const OLD: [&str; 2] = ["70-magic-mapper", "50-magic-mapper"];
 pub const LIMIT: u64 = 1024 * 1024;
 
@@ -26,9 +27,25 @@ enum Hook {
     Foreign,
 }
 
+pub fn validate_host_hook(hook: &str) -> Result<()> {
+    if hook.is_empty()
+        || hook.len() > 255
+        || hook.starts_with('.')
+        || !hook
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        || matches!(hook, HOOK | "start_magic_mapper" | "inputhook")
+        || OLD.contains(&hook)
+    {
+        return Err("Invalid launcher hook name".into());
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct Store {
     pub controller: PathBuf,
+    pub host_hook: Option<String>,
     pub dir: PathBuf,
     pub hooks: PathBuf,
     pub legacy: PathBuf,
@@ -99,6 +116,7 @@ impl Store {
             let dir = dir.canonicalize()?;
             return Ok(Self {
                 controller,
+                host_hook: None,
                 hooks: dir.join("init.d"),
                 legacy: dir.join("legacy.json"),
                 dir,
@@ -114,6 +132,7 @@ impl Store {
         Ok(Self {
             dir,
             controller,
+            host_hook: None,
             hooks: "/var/lib/webosbrew/init.d".into(),
             legacy: "/home/root/magic_mapper_config.json".into(),
             preview: false,
@@ -140,7 +159,7 @@ impl Store {
             Ok(())
         }
         executable(&self.controller)?;
-        if !self.preview {
+        if !self.preview && self.host_hook.is_none() {
             executable(&self.controller.with_file_name("mapperctl.sh"))?;
         }
         Ok(())
@@ -211,12 +230,113 @@ impl Store {
     }
 
     pub fn installed(&self) -> Result<bool> {
+        if let Some(hook) = &self.host_hook {
+            return match fs::symlink_metadata(self.hooks.join(hook)) {
+                Ok(meta) => Ok(meta.is_file()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(e) => Err(e.into()),
+            };
+        }
+        self.standalone()
+    }
+
+    pub fn standalone(&self) -> Result<bool> {
         for name in [HOOK, OLD[0], OLD[1]] {
             if self.inspect_hook(name)? == Hook::Owned {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    pub fn has_luma_hook(&self) -> Result<bool> {
+        let hook = self.hooks.join(LUMA_HOOK);
+        Ok(hook.is_symlink() || hook.try_exists()?)
+    }
+
+    pub fn daemon_lock(&self) -> Result<Option<fs::File>> {
+        let file = match fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self.path("daemon.lock"))
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        if !file.metadata()?.is_file() {
+            return Err("Invalid daemon lock".into());
+        }
+        Ok(Some(file))
+    }
+
+    // A paused launcher keeps its mappings until it releases its own hook.
+    // The lock contents identify the last host. Never treat them as a path.
+    pub fn last_host(&self) -> Result<Option<String>> {
+        let Some(file) = self.daemon_lock()? else {
+            return Ok(None);
+        };
+        let mut name = String::new();
+        file.take(256).read_to_string(&mut name)?;
+        if name.is_empty() {
+            return Ok(None);
+        }
+        validate_host_hook(&name)?;
+        Ok(Some(name))
+    }
+
+    pub fn check_host(&self) -> Result<()> {
+        if self.host_hook.is_none() {
+            if self.has_luma_hook()? && !self.standalone()? {
+                return Err("Turn off the remote shortcut in Luma Settings first".into());
+            }
+            return Ok(());
+        }
+        self.check_hook()?;
+        if self.standalone()? {
+            return Err("Another mapper has a startup hook".into());
+        }
+        if self.host_hook.as_deref() != Some(LUMA_HOOK) && self.has_luma_hook()? {
+            return Err("Luma owns the remote shortcut".into());
+        }
+        if !self.installed()? {
+            return Err("Set up the launcher's startup hook first".into());
+        }
+        let worker = if self.preview {
+            self.path("luma-shortcut/worker.lock")
+        } else {
+            PathBuf::from("/var/lib/webosbrew/luma-shortcut/worker.lock")
+        };
+        match fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(worker)
+        {
+            Ok(file) if file.metadata()?.is_file() && file.try_lock().is_ok() => {
+                file.unlock()?;
+            }
+            Ok(_) => return Err("Stop the previous Luma shortcut worker first".into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        let d = crate::legacy::diagnostics(self)?;
+        if d["inputHookMarker"] == true || d["inputHookStartup"] == true {
+            return Err(
+                "Disable LG Input Hook and restart the TV before starting the mapper".into(),
+            );
+        }
+        if [
+            "pythonRunning",
+            "managedPythonRunning",
+            "supervisorRunning",
+            "pythonHook",
+        ]
+        .iter()
+        .any(|key| d[key] == true)
+        {
+            return Err("Stop the Python mapper before starting the launcher mapper".into());
+        }
+        Ok(())
     }
 
     pub fn check_hook(&self) -> Result<()> {
