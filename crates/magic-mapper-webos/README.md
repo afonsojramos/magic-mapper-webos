@@ -13,10 +13,12 @@ calls on a worker thread. This example shows the current display mode.
 use magic_mapper_webos::{Tv, core::Action, execute};
 use serde_json::json;
 
-let tv = Tv::detect(Default::default())?;
-let action = Action::parse(&json!({"function": "show_display_info"}))?;
-execute(&tv, &action)?;
-# Ok::<(), Box<dyn std::error::Error>>(())
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let tv = Tv::detect(Default::default())?;
+    let action = Action::parse(&json!({"function": "show_display_info"}))?;
+    execute(&tv, &action)?;
+    Ok(())
+}
 ```
 
 Validate configuration with [core::Config::parse] before processing events. Use [core::Engine]

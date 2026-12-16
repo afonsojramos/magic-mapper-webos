@@ -14,17 +14,19 @@ the engine. Key values are 1 for press, 2 for repeat, and 0 for release.
 use magic_mapper_core::{Config, Effect, Engine, Key, Settings, Source, code};
 use serde_json::json;
 
-let config = Config::parse(&json!({
-    "red": {"function": "show_display_info"}
-}))?;
-let mut engine = Engine::new(config, Settings::default());
-let key = Key(Source::Bluetooth, code("red").unwrap());
-assert_eq!(engine.key(key, 1, 100, None), Effect::Suppress);
-let Effect::Launch(actions) = engine.key(key, 0, 250, None) else {
-    panic!("expected a mapped action");
-};
-assert_eq!(actions[0].function(), "show_display_info");
-# Ok::<(), String>(())
+fn main() -> Result<(), String> {
+    let config = Config::parse(&json!({
+        "red": {"function": "show_display_info"}
+    }))?;
+    let mut engine = Engine::new(config, Settings::default());
+    let key = Key(Source::Bluetooth, code("red").unwrap());
+    assert_eq!(engine.key(key, 1, 100, None), Effect::Suppress);
+    let Effect::Launch(actions) = engine.key(key, 0, 250, None) else {
+        panic!("expected a mapped action");
+    };
+    assert_eq!(actions[0].function(), "show_display_info");
+    Ok(())
+}
 ```
 
 Forward events that produce [Effect::Pass]. Suppress the original event for other effects.
