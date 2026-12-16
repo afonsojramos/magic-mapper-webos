@@ -5,7 +5,7 @@ use magic_mapper_webos::{
     core::{Config, Settings, code},
 };
 use std::{
-    env, fs,
+    fs,
     io::{self, Read, Seek, SeekFrom},
     os::unix::{net::UnixDatagram, process::CommandExt},
     process::{Command, Stdio},
@@ -43,7 +43,7 @@ fn active(store: &Store) -> Result<bool> {
     }
 }
 
-fn status(store: &Store) -> Result<Value> {
+pub(crate) fn status(store: &Store) -> Result<Value> {
     let active = active(store)?;
     let mut state = if active {
         read(&store.path(STATUS))?
@@ -59,7 +59,7 @@ fn status(store: &Store) -> Result<Value> {
 }
 
 fn spawn(store: &Store, cmd: &str) -> Result<std::process::Child> {
-    let mut child = Command::new(env::current_exe()?);
+    let mut child = Command::new(&store.controller);
     if store.preview {
         child.arg("--preview").arg(&store.dir);
     }

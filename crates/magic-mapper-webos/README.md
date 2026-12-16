@@ -30,7 +30,7 @@ Call [Tv::stop] to cancel work when shutting down.
 Choose [input::Mode::Observe] to leave normal button handling active. Only one mapper should
 use [input::Mode::Replace] on a given device. When replacing input, use [input::Devices::forward]
 for unmapped events, including synchronization reports. Handle disconnects and reconnects in
-your input loop. The standalone [daemon](https://github.com/afonsojramos/magic-mapper-webos/blob/main/crates/magic-mapper-cli/src/daemon.rs)
+your input loop. The standalone [daemon](https://github.com/afonsojramos/magic-mapper-webos/blob/main/crates/magic-mapper-runtime/src/daemon.rs)
 shows the complete event loop.
 
 The device adapter targets ARMv7 webOS Linux. Device access and privileged Luna methods require

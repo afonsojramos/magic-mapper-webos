@@ -197,9 +197,8 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "libc",
- "magic-mapper-webos",
+ "magic-mapper-runtime",
  "serde_json",
- "sha2",
 ]
 
 [[package]]
@@ -208,6 +207,18 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "magic-mapper-runtime"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "libc",
+ "magic-mapper-core",
+ "magic-mapper-webos",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
