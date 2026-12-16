@@ -1,0 +1,261 @@
+use crate::{Result, command};
+use serde_json::{Value, json};
+use std::{fs, path::Path, process::Command};
+
+const HOME: &str = "expect=Remote buttons";
+const DONE: &str = "click=1460:755";
+const CAPTURES: &str = "build/preview";
+
+pub fn run() -> Result<()> {
+    // Keep the controller's Unix socket path short, including on macOS.
+    let dir = tempfile::Builder::new()
+        .prefix("mm-ui-")
+        .tempdir_in("/tmp")?;
+    let preview = Preview(dir.path());
+    let result = preview.exercise();
+    // Stop the detached daemon before the temporary directory disappears,
+    // including on a failed script, timeout, or unexpected saved mapping.
+    let cleanup = preview.controller("remove");
+    result?;
+    cleanup?;
+    println!("Native SDL navigation, mapping, settings and controller lifecycle passed.");
+    Ok(())
+}
+
+fn check(label: &str, actual: &Value, expected: impl Into<Value>) -> Result<()> {
+    let expected = expected.into();
+    if actual != &expected {
+        return Err(format!("{label}: expected {expected}, got {actual}").into());
+    }
+    Ok(())
+}
+
+struct Preview<'a>(&'a Path);
+
+impl Preview<'_> {
+    fn controller(&self, verb: &str) -> Result<Value> {
+        let out = command(
+            Command::new("target/debug/mapperctl")
+                .arg("--preview")
+                .arg(self.0)
+                .arg(verb),
+            60,
+        )?;
+        let reply: Value = serde_json::from_slice(&out.stdout)?;
+        check(verb, &reply["ok"], true)?;
+        Ok(reply)
+    }
+
+    fn status(&self) -> Result<Value> {
+        Ok(self.controller("status")?["status"].take())
+    }
+
+    fn ui(&self, steps: &[&str]) -> Result<()> {
+        command(
+            Command::new("target/debug/magic-mapper")
+                .arg("--preview")
+                .arg(self.0)
+                .arg("--script")
+                .arg(steps.join(",")),
+            60,
+        )?;
+        Ok(())
+    }
+
+    fn exercise(&self) -> Result<()> {
+        fs::create_dir_all(CAPTURES)?;
+        let capture = |name: &str| format!("capture={CAPTURES}/{name}.bmp");
+        fs::write(
+            self.0.join("legacy.json"),
+            serde_json::to_vec(&json!({
+                "netflix":"disabled",
+                "alexa":"disabled",
+                "prime":{"function":"launch_app","inputs":{"app_id":"cdp-30","app_title":"Plex"}}
+            }))?,
+        )?;
+        self.ui(&["up,ok,expect=Settings,ok,expect=Settings,back", HOME])?;
+        let state = self.status()?;
+        check("import Netflix", &state["config"]["netflix"], "disabled")?;
+        check("install", &state["installed"], true)?;
+
+        self.ui(&[
+            HOME,
+            &capture("buttons"),
+            "down,ok,expect=Alexa,ok,expect=What should it do?",
+            &capture("catalog"),
+            "down,ok,expect=Picture & screen,down,down,ok,expect=Set OLED light,right",
+            &capture("level"),
+            "back,expect=Picture & screen,back,expect=What should it do?,back,expect=Alexa,back",
+            HOME,
+            "click=1690:207,key=1044,expect=What should it do?,ok,ok",
+            HOME,
+        ])?;
+        check("Rakuten", &self.status()?["config"]["rakuten"], "disabled")?;
+        self.ui(&["down,ok,ok,down,ok,down,down,ok,right,down,down,ok", HOME])?;
+        check(
+            "OLED light",
+            &self.status()?["config"]["alexa"]["inputs"]["backlight"],
+            51,
+        )?;
+
+        self.ui(&[
+            "ok,key=399,ok,down,ok,expect=Open an app,ok,expect=Open Luma,down,ok",
+            HOME,
+        ])?;
+        check(
+            "open Luma",
+            &self.status()?["config"]["green"]["inputs"]["app_id"],
+            "com.ecklf.luma",
+        )?;
+        self.ui(&["ok,key=400,ok,down,down,ok,key=207", HOME])?;
+        check(
+            "copy Play",
+            &self.status()?["config"]["yellow"]["inputs"]["button"],
+            "play",
+        )?;
+
+        self.ui(&[
+            "click=1790:84,expect=Settings,down,ok,up,ok,expect=Disable the pointer?",
+            "back,expect=Settings,down,down,down,ok,expect=What the mapper sees",
+            "back,down,ok,expect=Uninstall Magic Mapper?,back,back",
+            HOME,
+        ])?;
+        let state = self.status()?;
+        check("enable IR", &state["settings"]["ir_input_enabled"], true)?;
+        check(
+            "cancel pointer change",
+            &state["settings"]["block_mouse"],
+            false,
+        )?;
+        self.ui(&[
+            "up,ok,ok,down,ok,expect=Settings,back,down,down,ok,expect=Alexa,down,ok",
+            HOME,
+        ])?;
+        let state = self.status()?;
+        check("disable pointer", &state["settings"]["block_mouse"], true)?;
+        if state["config"].get("alexa").is_some() {
+            return Err("Alexa mapping still present after removal".into());
+        }
+        self.ui(&["up,ok,down,down,ok,back", HOME, "down,ok", HOME])?;
+        check("restart mapper", &self.status()?["active"], true)?;
+
+        self.ui(&[
+            "ok,key=401,down,down,ok,down,ok,expect=Call a URL,ok,text=http://localhost/,click=375:487",
+            &capture("keyboard"),
+            DONE,
+            "down,right,down,ok,text=X-Test: yes",
+            DONE,
+            "down,ok,text=evening",
+            DONE,
+            "down,ok",
+            HOME,
+        ])?;
+        check(
+            "webhook",
+            &self.status()?["config"]["blue"]["inputs"],
+            json!({
+                "url":"http://localhost/q", "method":"POST", "headers":["X-Test: yes"], "data":"evening"
+            }),
+        )?;
+        self.ui(&[
+            "up,ok,down,down,down,down,down,ok,expect=Choose a button",
+            "ok,expect=What should it do?,ok,down,down,down,ok,expect=Copy a button,down,ok",
+            HOME,
+        ])?;
+        check(
+            "copy 1",
+            &self.status()?["config"]["0"]["inputs"]["button"],
+            "1",
+        )?;
+
+        self.catalog()?;
+        self.ui(&["up,ok,down,down,down,down,ok,down,ok"])?;
+        let state = self.status()?;
+        check("uninstall", &state["installed"], false)?;
+        check("clear mappings", &state["config"], json!({}))?;
+        for name in ["buttons", "catalog", "level", "keyboard"] {
+            let bitmap = fs::read(format!("{CAPTURES}/{name}.bmp"))?;
+            if !bitmap.starts_with(b"BM") || bitmap.len() <= 54 {
+                return Err(format!("Invalid bitmap for {name}").into());
+            }
+            let mut seen = [false; 256];
+            for &byte in &bitmap[54..] {
+                seen[usize::from(byte)] = true;
+            }
+            if seen.into_iter().filter(|v| *v).count() <= 50 {
+                return Err(format!("Too few distinct pixel values for {name}").into());
+            }
+        }
+        Ok(())
+    }
+
+    fn catalog(&self) -> Result<()> {
+        let catalog: Value =
+            serde_json::from_slice(&fs::read("crates/magic-mapper-core/action_catalog.json")?)?;
+        let categories = catalog["categories"]
+            .as_array()
+            .ok_or("Missing categories")?;
+        let actions = catalog["actions"].as_array().ok_or("Missing actions")?;
+        let mut count = 0;
+        // Reopen the first mapping for each editor and read back its saved defaults.
+        for (index, category) in categories.iter().enumerate() {
+            let title = category["title"].as_str().ok_or("Missing category title")?;
+            let rows = actions.iter().filter(|a| a["category"] == category["id"]);
+            for (row, action) in rows.enumerate() {
+                let id = action["id"].as_str().ok_or("Missing action ID")?;
+                let inputs = action["inputs"].as_array().ok_or("Missing action inputs")?;
+                let mut script = format!(
+                    "down,ok,expect=0,ok{},ok,expect={title}{},ok",
+                    ",down".repeat(index),
+                    ",down".repeat(row)
+                );
+                match action["editor"].as_str() {
+                    Some("apps") => script.push_str(",ok,down,ok"),
+                    Some("button") => script.push_str(",key=207"),
+                    Some("instant") => (),
+                    Some("fields") => {
+                        script.push_str(",expect=");
+                        script.push_str(action["title"].as_str().ok_or("Missing action title")?);
+                        for field in inputs {
+                            let text = match field["name"].as_str() {
+                                Some("url") => Some("https://example.test"),
+                                Some("ip") => Some("127.0.0.1"),
+                                Some("port") => Some("1234"),
+                                Some("command") => Some("hello"),
+                                _ => None,
+                            };
+                            if let Some(text) = text {
+                                script.push_str(&format!(",ok,text={text},{DONE}"));
+                            }
+                            script.push_str(",down");
+                        }
+                        script.push_str(",ok");
+                    }
+                    _ => return Err(format!("Unknown editor for {id}").into()),
+                }
+                self.ui(&[&script, HOME])?;
+                let state = self.status()?;
+                let saved = &state["config"]["0"];
+                check(id, saved.get("function").unwrap_or(saved), id)?;
+                if action["editor"] == "fields" {
+                    for field in inputs {
+                        if let Some(default) = field.get("default") {
+                            let name = field["name"].as_str().ok_or("Missing field name")?;
+                            check(
+                                &format!("{id}.{name}"),
+                                &saved["inputs"][name],
+                                default.clone(),
+                            )?;
+                        }
+                    }
+                }
+                count += 1;
+            }
+        }
+        if count != actions.len() {
+            return Err("Catalog includes actions outside the tested categories".into());
+        }
+        println!("Saved and read back all {count} native actions.");
+        Ok(())
+    }
+}

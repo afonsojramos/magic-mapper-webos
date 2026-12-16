@@ -15,14 +15,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: jdx/mise-action@v3
+      - uses: dtolnay/rust-toolchain@1.93.0
         with:
-          node-version: 24
-          package-manager-cache: false
-      - run: npm install --global @nubjs/nub@0.7.5
-      - run: nub ci
-      - run: nub run check
-      - run: nub run package
+          targets: armv7-unknown-linux-gnueabi
+          components: rustfmt, clippy
+      - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev xvfb
+      - run: mbx --version
+      - run: mbx xtask sdk
+      - run: mbx xtask check
+      - run: xvfb-run -a mbx xtask test-native
+      - run: mbx xtask package
 
   # Releases published by Release Please build through release-please.yml instead:
   # events raised by GITHUB_TOKEN do not start another workflow run.
