@@ -1,14 +1,84 @@
-# Magic Mapper for webOS
+<p align="center">
+  <img src="assets/icon.svg" width="88" height="88" alt="">
+</p>
 
-A TV-native interface for changing what the buttons on an LG Magic Remote do. Discover, disable, or
-redirect a button without editing JSON over SSH.
+<h1 align="center">Magic Mapper</h1>
 
-![Magic Mapper remote buttons screen](assets/screenshots/remote-buttons.png)
+<p align="center">
+  <strong>Remap your LG Magic Remote on webOS.</strong><br>
+  Map a tap, hold, or double press to an app, a TV control, or a Home Assistant automation.
+</p>
 
-This independent Homebrew app implements the button and action rules of
-[Magic Mapper](https://github.com/andrewfraley/magic_mapper) 1.3.0. The app uses Rust and SDL-webOS.
+<p align="center">
+  <a href="https://github.com/afonsojramos/magic-mapper-webos/releases/latest"><img alt="Latest webOS release" src="https://img.shields.io/github/v/release/afonsojramos/magic-mapper-webos?label=release&amp;color=e4ff43&amp;labelColor=252b29"></a>
+  <a href="https://github.com/afonsojramos/magic-mapper-webos/releases"><img alt="Release downloads" src="https://img.shields.io/github/downloads/afonsojramos/magic-mapper-webos/total?label=downloads&amp;color=e4ff43&amp;labelColor=252b29"></a>
+  <a href="https://github.com/afonsojramos/magic-mapper-webos/actions/workflows/webos-app.yml"><img alt="Build and tests on main" src="https://img.shields.io/github/actions/workflow/status/afonsojramos/magic-mapper-webos/webos-app.yml?branch=main&amp;label=build&amp;labelColor=252b29"></a>
+</p>
+
+<p align="center">
+  <a href="#installing-from-homebrew-channel"><strong>Install</strong></a> ·
+  <a href="https://github.com/afonsojramos/magic-mapper-webos/releases/latest">IPK</a> ·
+  <a href="#rust-libraries">Rust crates</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+<p align="center">
+  <a href="assets/screenshots/gestures.png"><img src="assets/screenshots/gestures.png" width="32%" alt="Red button with separate actions for single, long and double presses"></a>
+  <a href="assets/screenshots/action-picker.png"><img src="assets/screenshots/action-picker.png" width="32%" alt="Action picker for an unnamed Bluetooth key"></a>
+  <a href="assets/screenshots/app-rules.png"><img src="assets/screenshots/app-rules.png" width="32%" alt="App rules for Red with a default webhook for other apps"></a>
+</p>
+
+Magic Mapper requires a **rooted LG webOS TV** and **Homebrew Channel** running as root.
+The app uses Rust and SDL-webOS and runs without Python. Your mappings stay active when
+you close the editor.
+
+## Installing from Homebrew Channel
+
+1. Open **Homebrew Channel** with root access and choose **Add repository**.
+2. Enter this address.
+
+   ```text
+   https://raw.githubusercontent.com/afonsojramos/magic-mapper-webos/feed/repo.json
+   ```
+
+3. Find **Magic Mapper** in the app list and install it. Homebrew Channel checks the same
+   repository for updates.
+4. Launch **Magic Mapper** and choose **Set up mapper** to start it now and at boot.
+
+If you previously added `mm.afonsojramos.me` or the GitHub Releases URL, replace it with the
+direct address above. Older versions of Homebrew Channel can block redirects.
+
+[Check TV requirements](#requirements) · [Install an IPK manually](#manual-installation) · [Back up your mappings](#back-up-and-restore-mappings)
+
+## Map your first button
+
+Try opening a favorite app with Red.
+
+1. Choose **Add button** and press Red once. Check the detected key and input source.
+2. If Red already has a mapping, press **Back** and choose an unused button instead.
+3. Choose **Everyday actions → Open an app**, select the app, then choose **Save action**.
+4. Close the editor and press the button to try it. To undo the change, open the mapped
+   button and choose **Restore default action**.
+
+Press **Right** to open a menu and **Back** to return. Use **Left** and **Right** to adjust
+values. When copying a button, press **OK** to start listening. Press **Back** to cancel
+discovery. An arrow key can become the button you copy.
 
 ## What it can do
+
+| Try this | Where to start |
+| --- | --- |
+| Open an app on a tap and turn off the screen on a hold | [Gestures and app rules](#assign-gestures-and-app-rules) |
+| Remap a streaming button whose label varies by country | [Button discovery](#identify-a-regional-remote-button) |
+| Trigger a lighting scene from the sofa | [Home Assistant webhooks](#trigger-a-home-assistant-automation) |
+| Set a specific volume or mute the TV | [Luna services](#call-a-luna-service) |
+| Launch Luma with one button | [Launcher integration](#using-the-mapper-from-a-launcher) |
+| Build a remote editor or input service | [Rust libraries](#rust-libraries) |
+
+[Browse the action catalog](crates/magic-mapper-core/action_catalog.json) or expand the list below.
+
+<details>
+<summary>Supported buttons, actions and input options</summary>
 
 - Discover a remote button while suppressing its normal action. Back cancels discovery.
 - Select any of the 54 named buttons under **Settings → Choose a button by name**. To copy Back or a
@@ -24,10 +94,16 @@ This independent Homebrew app implements the button and action rules of
   is off.
 - Restore individual buttons or remove Magic Mapper cleanly from the TV.
 
-The supported actions are available through remote-friendly screens with strict input validation and
-one-level-at-a-time Back navigation.
+</details>
 
-![Magic Mapper action catalogue](assets/screenshots/action-catalog.png)
+<details>
+<summary>View full TV screenshots</summary>
+
+![Remote buttons and their assigned actions](assets/screenshots/remote-buttons.png)
+
+![Action picker beside the list of mapped buttons](assets/screenshots/action-catalog.png)
+
+</details>
 
 ### Assign gestures and app rules
 
@@ -144,6 +220,12 @@ The earlier Python build was also tested on the C3.
 [SiriosDev reported](https://github.com/afonsojramos/magic-mapper-webos/issues/8) that the earlier
 build also worked on a 55NANO776PA running webOS 6.5.3 after several reboots.
 
+### webOS 4
+
+Version 2 uses Rust and SDL-webOS. It runs without Chromium or Python. The 2.2.0 package passed
+static compatibility checks for webOS 4.4.2 and 4.10.0. We have not tested installation, launch,
+or remote input on webOS 4 hardware.
+
 ## Rooting the TV
 
 Magic Mapper cannot run through LG Developer Mode alone: intercepting remote input and starting the
@@ -186,30 +268,10 @@ Software exploits generally fail without harming the TV, but careless changes ma
 brick it. Do not expose SSH or Telnet to the internet, re-check compatibility before installing
 firmware updates, and do not install LG's Developer Mode app on an already rooted TV.
 
-## Installing from Homebrew Channel
-
-On a rooted TV, run Homebrew Channel as root. Open **Add repository** and enter this address.
-
-```
-https://raw.githubusercontent.com/afonsojramos/magic-mapper-webos/feed/repo.json
-```
-
-Find Magic Mapper in the app list. Homebrew Channel checks this repository for updates.
-
-If you added `mm.afonsojramos.me` or the GitHub Releases URL, replace it with the address above.
-Older versions of Homebrew Channel can block the redirected download. The direct address serves
-the index with cross-origin access enabled.
-
-### webOS 4
-
-Version 2 uses Rust and SDL-webOS. It runs without Chromium or Python. The 2.2.0 package passed
-static compatibility checks for webOS 4.4.2 and 4.10.0. We have not tested installation, launch,
-or remote input on webOS 4 hardware.
-
 ## Manual installation
 
-Magic Mapper can be installed without the webOS Homebrew repository. This only replaces the app's
-distribution path: the TV still needs root access and Homebrew Channel running as root.
+Magic Mapper can be installed without the webOS Homebrew repository. The TV still needs
+root access and Homebrew Channel running as root.
 
 Download the IPK from the
 [GitHub releases page](https://github.com/afonsojramos/magic-mapper-webos/releases/latest).
@@ -269,16 +331,39 @@ app button to move the shortcut, or `off` to remove it. The controller returns
 `"button":"conflict"` if another mapping owns the button. If Luma already runs its own
 shortcut, turn it off before setting up Magic Mapper, then choose the button again.
 
-### Rust libraries
+## Rust libraries
 
-A privileged launcher helper can use [magic-mapper-runtime](crates/magic-mapper-runtime)
-to manage the installed standalone mapper, discover buttons and edit mappings under the
-same lock as `mapperctl`. This requires the standalone app and its controller.
+**[magic-mapper-core](https://crates.io/crates/magic-mapper-core)** [![magic-mapper-core on crates.io](https://img.shields.io/crates/v/magic-mapper-core?color=e4ff43&labelColor=252b29)](https://crates.io/crates/magic-mapper-core)
 
-Use [magic-mapper-core](https://docs.rs/magic-mapper-core) for the button table, configuration
-validation, discovery, and mapping rules. [magic-mapper-webos](https://docs.rs/magic-mapper-webos)
-re-exports the core and supplies the TV services and input devices. A native launcher can use both
-through a single Cargo dependency.
+Validate mappings and resolve gestures and app rules without a TV.
+[Example](crates/magic-mapper-core) · [API reference](https://docs.rs/magic-mapper-core/)
+
+**[magic-mapper-webos](https://crates.io/crates/magic-mapper-webos)** [![magic-mapper-webos on crates.io](https://img.shields.io/crates/v/magic-mapper-webos?color=e4ff43&labelColor=252b29)](https://crates.io/crates/magic-mapper-webos)
+
+Read remote input and run actions through webOS services. This crate re-exports the core engine.
+[Example](crates/magic-mapper-webos) · [API reference](https://docs.rs/magic-mapper-webos/)
+
+**[magic-mapper-runtime](https://crates.io/crates/magic-mapper-runtime)** [![magic-mapper-runtime on crates.io](https://img.shields.io/crates/v/magic-mapper-runtime?color=e4ff43&labelColor=252b29)](https://crates.io/crates/magic-mapper-runtime)
+
+Host the mapper in a launcher or manage the standalone service from a privileged helper.
+[Example](crates/magic-mapper-runtime) · [API reference](https://docs.rs/magic-mapper-runtime/)
+
+### Embed the mapper
+
+Add the runtime to your launcher’s privileged helper.
+
+```sh
+cargo add magic-mapper-runtime@1
+```
+
+Use [`Runtime::embedded_with_hook`](crates/magic-mapper-runtime/README.md#host-the-daemon-in-a-launcher)
+to host the daemon without installing the standalone app. If the TV already runs Magic Mapper,
+[`Runtime::installed`](crates/magic-mapper-runtime/README.md#connect-to-the-standalone-app) shares its
+controller, files and locks. Only one process can own the remote exclusively.
+
+### Use your own input loop
+
+If your launcher already manages input, add the webOS adapter.
 
 ```toml
 [dependencies]
@@ -289,8 +374,7 @@ Open `input::Devices` once for the selected sources. Feed key events to `core::E
 `Devices::forward` for `Effect::Pass`. Drain `Engine::take_due` during input and idle periods for delayed
 taps. Run the actions in `Effect::Launch` in order on a worker. See
 the [standalone daemon](crates/magic-mapper-runtime/src/daemon.rs) for discovery, disconnect handling
-and shutdown. Only one process can own a remote exclusively. When the standalone mapper is active,
-bind a button to **Open an app** to start a launcher.
+and shutdown.
 
 ## Development
 
@@ -393,7 +477,14 @@ the previous controller entry points so older hooks can start the native mapper 
 Uninstalling from the app stops the process, releases the exclusive input grab, removes the startup
 hook and state, and asks webOS to remove the application.
 
+## Credits
+
+This independent Homebrew app implements the button and action rules of
+[Andy Fraley’s Magic Mapper](https://github.com/andrewfraley/magic_mapper) 1.3.0.
+
 ## License
+
+<a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-e4ff43?labelColor=252b29"></a>
 
 Released under the [MIT License](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for
 attribution and upstream versions.
