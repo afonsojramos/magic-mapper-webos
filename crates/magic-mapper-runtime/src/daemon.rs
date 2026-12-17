@@ -278,7 +278,32 @@ fn busy_remote_explains_how_to_release_it() {
     assert_eq!(input_error(denied).to_string(), denied.to_string());
 }
 
-fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv) -> Result<()> {
+// Homebrew runs hooks serially. Let the controller return once the daemon
+// can accept Stop, even if webOS has not registered its input nodes yet.
+fn initial_input<T>(
+    boot: bool,
+    mut connect: impl FnMut() -> magic_mapper_webos::Result<T>,
+    mut wait: impl FnMut(u32) -> Result<()>,
+) -> Result<T> {
+    use magic_mapper_webos::Error;
+    for attempt in 0..=60 {
+        match connect() {
+            Ok(devices) => return Ok(devices),
+            Err(Error::Missing | Error::Io(io::ErrorKind::NotFound)) if boot => {
+                if attempt == 60 {
+                    return Err(
+                        "Remote unavailable after 60 seconds. Choose Start mapper to retry.".into(),
+                    );
+                }
+                wait(attempt)?;
+            }
+            Err(error) => return Err(input_error(error)),
+        }
+    }
+    unreachable!()
+}
+
+fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv, boot: bool) -> Result<()> {
     let value = store.config()?;
     let settings = store.settings()?;
     let mut engine = Engine::new(Config::parse(&value)?, settings);
@@ -329,7 +354,24 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv) -> Result<()> {
             let mut devices = if store.preview {
                 None
             } else {
-                Some(Devices::connect(tv.major(), inputs).map_err(input_error)?)
+                Some(initial_input(
+                    boot,
+                    || Devices::connect(tv.major(), inputs),
+                    |attempt| {
+                        if attempt == 0 {
+                            store.save(STATUS, &json!({"pid":std::process::id(),"active":false,"waitingForRemote":true}))?;
+                        }
+                        for _ in 0..10 {
+                            if STOP.load(Ordering::Relaxed)
+                                || control(socket)?.as_deref() == Some("stop")
+                            {
+                                return Err(magic_mapper_webos::Error::Cancelled.into());
+                            }
+                            thread::sleep(Duration::from_millis(100));
+                        }
+                        Ok(())
+                    },
+                )?)
             };
             let metadata: Value = serde_json::from_str(include_str!("../upstream.json"))?;
             let mut state = json!({"pid":std::process::id(),"active":true,"embedded":store.host_hook.is_some(),"exclusive":true,"version":env!("CARGO_PKG_VERSION"),
@@ -507,7 +549,7 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv) -> Result<()> {
     })
 }
 
-pub fn run(store: &Store) -> Result<Value> {
+pub fn run(store: &Store, boot: bool) -> Result<Value> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let mut lock = fs::OpenOptions::new()
         .write(true)
@@ -551,7 +593,7 @@ pub fn run(store: &Store) -> Result<Value> {
         Tv::detect(Default::default())?
     };
     log(store, "Starting Magic Mapper");
-    let result = serve(store, &socket, &tv);
+    let result = serve(store, &socket, &tv, boot);
     let error = result.err().map(|e| e.to_string());
     log(store, error.as_deref().unwrap_or("Stopped Magic Mapper"));
     let status = json!({"active":false,"pid":null,"error":error,"updatedAt":now()});
@@ -599,4 +641,56 @@ fn default_taps_do_not_wait_for_ordinary_actions() {
     let display = tap(398);
     let replay = tap(28);
     assert_ne!(worker(10, &display), worker(10, &replay));
+}
+
+#[test]
+fn boot_waits_only_for_missing_input_and_can_be_stopped() {
+    use magic_mapper_webos::Error;
+    let mut attempts = 0;
+    let connected = initial_input(
+        true,
+        || {
+            attempts += 1;
+            match attempts {
+                1..=10 => Err(Error::Missing),
+                11 => Err(Error::Io(io::ErrorKind::NotFound)),
+                _ => Ok("connected"),
+            }
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!((attempts, connected), (12, "connected"));
+
+    for (boot, error) in [
+        (false, Error::Missing),
+        (true, Error::Io(io::ErrorKind::ResourceBusy)),
+        (true, Error::Io(io::ErrorKind::PermissionDenied)),
+    ] {
+        let result = initial_input::<()>(boot, || Err(error), |_| panic!("unexpected retry"));
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            input_error(error).to_string()
+        );
+    }
+    let mut waits = 0;
+    let timeout = initial_input::<()>(
+        true,
+        || Err(Error::Missing),
+        |_| {
+            waits += 1;
+            Ok(())
+        },
+    );
+    assert!(timeout.unwrap_err().to_string().contains("60 seconds"));
+    assert_eq!(waits, 60);
+    let cancel = initial_input::<()>(
+        true,
+        || Err(Error::Missing),
+        |_| Err(Error::Cancelled.into()),
+    );
+    assert_eq!(
+        cancel.unwrap_err().to_string(),
+        Error::Cancelled.to_string()
+    );
 }

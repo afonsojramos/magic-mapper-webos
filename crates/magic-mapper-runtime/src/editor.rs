@@ -415,6 +415,9 @@ impl Model {
     pub fn running(&self) -> bool {
         self.status["active"] == true
     }
+    pub fn waiting_for_remote(&self) -> bool {
+        self.status["waitingForRemote"] == true
+    }
     pub fn installed(&self) -> bool {
         self.status["installed"] == true
     }
@@ -424,7 +427,11 @@ impl Model {
         } else if !self.installed() {
             ("Set up mapper", Request::Install)
         } else if !self.running() {
-            ("Start mapper", Request::Start)
+            if self.waiting_for_remote() {
+                ("Check again", Request::Status)
+            } else {
+                ("Start mapper", Request::Start)
+            }
         } else {
             ("Add button", Request::Discover { target: false })
         };
@@ -703,7 +710,11 @@ impl Model {
             vec![
                 Row::new(
                     "Set up mapper",
-                    "Import existing mappings and start at boot.",
+                    if self.launcher {
+                        "Import existing mappings and start at boot."
+                    } else {
+                        "Run as root now and at every startup."
+                    },
                     Op::Request(Request::Install),
                 ),
                 logs,
@@ -722,7 +733,7 @@ impl Model {
                 },
                 Op::Request(Request::Settings(json!({"ir_input_enabled":!ir}))),
             );
-            let toggle = if self.running() {
+            let toggle = if self.running() || self.waiting_for_remote() {
                 Row::new("Stop mapper", "", Op::Request(Request::Stop))
             } else {
                 Row::new("Start mapper", "", Op::Request(Request::Start))
@@ -1215,6 +1226,22 @@ mod tests {
             Ok(json!({"status":{"installed":true, "active":true, "config":config}})),
         );
         m
+    }
+
+    #[test]
+    fn waiting_at_boot_can_be_rechecked_or_stopped() {
+        let mut m = model(json!({}));
+        m.complete(
+            Request::Status,
+            Ok(json!({"status":{"installed":true, "active":false,"waitingForRemote":true}})),
+        );
+        assert!(matches!(m.main[1].op, Op::Request(Request::Status)));
+        m.settings();
+        assert!(
+            m.rows()
+                .iter()
+                .any(|r| matches!(r.op, Op::Request(Request::Stop)))
+        );
     }
 
     #[test]

@@ -493,12 +493,16 @@ Revoke the bootstrap token once setup is complete.
 Mappings and runtime state live under `/var/lib/webosbrew/magic-mapper`. The startup hook lives at
 `/var/lib/webosbrew/init.d/z-magic-mapper`. Homebrew runs startup hooks one at a time in name order.
 The hook starts the native controller after Luma's `64-luma-home` hook. Starting the controller
-moves an earlier `50-magic-mapper` or `70-magic-mapper` hook to the current name. The package keeps
+moves an earlier `50-magic-mapper` or `70-magic-mapper` hook to the current name.
+If the TV registers its input devices late, the mapper waits in the background for up to
+60 seconds. Choose **Check again** to refresh the status or **Stop mapper** in Settings
+to cancel the wait. The package keeps
 the previous controller entry points so older hooks can start the native mapper on upgrade.
 
 In **Settings**, choose **Uninstall Magic Mapper** under **Maintenance**. Confirming stops the
-process, releases the exclusive input grab, removes the startup hook and state, and asks webOS
-to remove the application.
+mapper and asks webOS to remove the app. The controller waits for webOS to accept the
+request before deleting the startup hook and saved mappings. If webOS refuses the request,
+choose **Start mapper** to resume using your mappings.
 
 ## Credits
 

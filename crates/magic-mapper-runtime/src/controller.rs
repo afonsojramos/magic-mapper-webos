@@ -122,6 +122,10 @@ fn stop(store: &Store) -> Result<bool> {
 }
 
 fn start(store: &Store) -> Result<bool> {
+    start_mapper(store, false)
+}
+
+fn start_mapper(store: &Store, boot: bool) -> Result<bool> {
     if active(store)? {
         return Ok(false);
     }
@@ -137,7 +141,7 @@ fn start(store: &Store) -> Result<bool> {
         crate::legacy::stop(store, false)?;
     }
     remove(&store.path(STATUS))?;
-    let mut child = spawn(store, "daemon")?;
+    let mut child = spawn(store, if boot { "boot-daemon" } else { "daemon" })?;
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline {
         if child.try_wait()?.is_some() {
@@ -149,7 +153,7 @@ fn start(store: &Store) -> Result<bool> {
                 .into());
         }
         if let Ok(state) = read(&store.path(STATUS))
-            && state["active"] == true
+            && (state["active"] == true || (boot && state["waitingForRemote"] == true))
             && state["pid"] == child.id()
             && active(store)?
         {
@@ -300,8 +304,11 @@ fn apps(tv: &Tv) -> Result<Value> {
     Ok(json!(apps))
 }
 
-fn cleanup(store: &Store) -> Result<()> {
+fn cleanup(store: &Store, request_removal: impl FnOnce() -> Result<()>) -> Result<()> {
     stop(store)?;
+    // Older Homebrew versions can reap detached children when exec returns.
+    // Wait for Luna to accept removal before deleting the user's mappings.
+    request_removal()?;
     // Only install takes over a standalone upstream mapper. Removing the
     // editor before migration must leave its supervisor and hook together.
     for hook in [HOOK, OLD[0], OLD[1]] {
@@ -377,13 +384,6 @@ impl Drop for Transaction {
 
 pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
     let mut reply = json!({});
-    if cmd == "remove-package" && !store.preview {
-        thread::sleep(Duration::from_secs(1));
-        return Ok(Tv::detect(Default::default())?.luna(
-            "com.webos.appInstallService/dev/remove",
-            json!({"id":ID,"subscribe":true}),
-        )?);
-    }
     if cmd == "apps" {
         return Ok(if store.preview {
             json!({"apps":[{"id":"com.ecklf.luma","title":"Luma","removable":true},{"id":"com.webos.app.browser","title":"Browser","removable":false}]})
@@ -456,6 +456,14 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
             crate::legacy::stop(store, true)?;
             store.remove_hook("start_magic_mapper")?;
             reply["started"] = json!(start(store)?);
+        }
+        "boot" => {
+            if store.host_hook.is_some() || !store.standalone()? {
+                return Err("Set up Magic Mapper before starting at boot".into());
+            }
+            store.check_runtime()?;
+            store.hook()?;
+            reply["started"] = json!(start_mapper(store, true)?);
         }
         "start" | "restart" => {
             store.check_runtime()?;
@@ -530,11 +538,19 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
             return Ok(json!({"pending":true,"requestId":id}));
         }
         "remove" | "uninstall" => {
-            cleanup(store)?;
-            if cmd == "uninstall" {
-                if !store.preview {
-                    spawn(store, "remove-package")?;
+            cleanup(store, || {
+                if cmd == "uninstall" && !store.preview {
+                    let reply = Tv::detect(Default::default())?.luna(
+                        "com.webos.appInstallService/dev/remove",
+                        json!({"id":ID,"subscribe":true}),
+                    )?;
+                    if reply["returnValue"] != true {
+                        return Err("TV did not confirm the uninstall request".into());
+                    }
                 }
+                Ok(())
+            })?;
+            if cmd == "uninstall" {
                 return Ok(json!({"uninstalling":true}));
             }
             return Ok(json!({"removed":true}));
@@ -556,4 +572,34 @@ fn transaction_releases_lock_even_with_inherited_descriptor() {
     drop(Transaction(file));
     fs::File::open(directory).unwrap().try_lock().unwrap();
     drop(inherited);
+}
+
+#[cfg(all(test, not(target_arch = "arm")))]
+#[test]
+fn uninstall_keeps_mappings_and_hook_until_the_service_accepts() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("mm-uninstall-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let store = Store::new(Some(dir.clone()), std::env::current_exe()?)?;
+    store.hook()?;
+    let config = json!({"netflix":"disabled"});
+    store.save(CONFIG, &config)?;
+    for error in [
+        magic_mapper_webos::Error::Rejected,
+        magic_mapper_webos::Error::Deadline,
+        magic_mapper_webos::Error::Cancelled,
+    ] {
+        let result = cleanup(&store, || Err(error.into()));
+        assert_eq!(result.unwrap_err().to_string(), error.to_string());
+        assert_eq!(store.config()?, config);
+        assert!(store.installed()?);
+    }
+    cleanup(&store, || {
+        assert_eq!(store.config()?, config);
+        assert!(store.installed()?);
+        Ok(())
+    })?;
+    assert!(!store.installed()?);
+    assert!(!store.path(CONFIG).exists());
+    fs::remove_dir_all(dir)?;
+    Ok(())
 }

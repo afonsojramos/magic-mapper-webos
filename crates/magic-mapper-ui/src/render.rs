@@ -280,6 +280,8 @@ impl<'a> Display<'a> {
             }
         } else if model.running() {
             "Running"
+        } else if model.waiting_for_remote() {
+            "Waiting for remote"
         } else if model.installed() {
             "Stopped"
         } else {
@@ -296,6 +298,7 @@ impl<'a> Display<'a> {
         self.sliders(1784, 84, if hot { DARK } else { WHITE })?;
         self.line("Remote buttons", (96, 209), 1300, 52, true, WHITE)?;
         let count = model.main.len() - 2;
+        let setup = "Setup starts a background service as root and adds a startup hook.";
         if let Some(warning) = model.mapper_warning() {
             self.line(warning, (96, 246), 1400, 19, true, LIME)?;
         } else {
@@ -329,9 +332,11 @@ impl<'a> Display<'a> {
                     "Homebrew Channel must be running as root.",
                 )
             } else if !model.installed() {
+                ("Set up your Magic Remote", setup)
+            } else if model.waiting_for_remote() {
                 (
-                    "Set up your Magic Remote",
-                    "Start Magic Mapper and enable it when your TV starts.",
+                    "Waiting for the remote",
+                    "The mapper will start when the TV detects your remote.",
                 )
             } else if !model.running() {
                 ("Mapper stopped", "Start the mapper to change a button.")
@@ -371,7 +376,11 @@ impl<'a> Display<'a> {
         }
         let footer = if count == 0 { 960 } else { y + 22 };
         self.line(
-            "OK   Select          Back   Close          ↑ ↓   Navigate",
+            if count > 0 && !model.installed() {
+                setup
+            } else {
+                "OK   Select          Back   Close          ↑ ↓   Navigate"
+            },
             (96, footer),
             1250,
             17,
