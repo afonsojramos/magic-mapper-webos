@@ -54,9 +54,9 @@ direct address above. Older versions of Homebrew Channel can block redirects.
 
 Try opening a favorite app with Red.
 
-1. Choose **Add button** and press Red once. Check the detected key and input source.
+1. Choose **Map Button** and press Red once. Check the detected key and input source.
 2. If Red already has a mapping, press **Back** and choose an unused button instead.
-3. Choose **Everyday actions → Open an app**, select the app, then choose **Save action**.
+3. Choose **Basic → Open an app**, select the app, then choose **Save action**.
 4. Close the editor and press the button to try it. To undo the change, open the mapped
    button and choose **Restore default action**.
 
@@ -82,7 +82,7 @@ discovery. An arrow key can become the button you copy.
 
 - Discover a remote button while suppressing its normal action. Back cancels discovery.
 - In **Settings**, use **Choose a button by name** under **Remote** to select one of 54 buttons.
-  To copy Back or a key missing from your remote, use **Everyday actions → Copy a button by name**.
+  To copy Back or a key missing from your remote, use **Basic → Copy a button by name**.
 - Disable branded shortcuts such as Netflix, Prime Video, Disney+, Rakuten TV, or Alexa.
 - Open an installed app or play a video, audio file, or image from an HTTP or HTTPS URL.
 - Show the current app or input, resolution, refresh rate, and dynamic range when available.
@@ -100,6 +100,8 @@ discovery. An arrow key can become the button you copy.
 <summary>View full TV screenshots</summary>
 
 ![Remote buttons and their assigned actions](assets/screenshots/remote-buttons.png)
+
+![Map Button prompt waiting for a remote press](assets/screenshots/map-button.png)
 
 ![Action picker beside the list of mapped buttons](assets/screenshots/action-catalog.png)
 
@@ -324,13 +326,24 @@ sources and action results.
 
 ### Check for other mappers
 
-Magic Mapper checks for other mappers when it opens. Under **Settings**, choose
-**Check for other mappers** to see startup scripts, Python processes and LG Input Hook
-session markers. After you resolve a conflict, choose **Check again**. A session marker
-can outlast the app. A full TV restart clears the session, while standby keeps it alive.
+Magic Mapper checks for other mappers when it opens. If it finds a conflict, choose
+**Review startup** before setup or open **Settings → Startup and conflicts**.
+Checking leaves files and running services unchanged.
 
-Checks leave other apps and scripts unchanged. The controller also exposes the original
-process and hook flags through `mapperctl diagnose`.
+- To pause Python Magic Mapper or LG Input Hook, choose **Disable at startup**.
+  Check the filename, choose **Confirm**, then fully restart the TV. Standby keeps
+  the current session alive. Choose **Check again** to refresh the results.
+- To stop Magic Mapper and remove its boot hook, choose **Disable Magic Mapper at startup**.
+  This works even if the mapper failed to start. Your mappings stay saved.
+  Choose **Set up mapper** to enable it again.
+- To switch back to a paused mapper, disable Magic Mapper at startup first. Stop
+  Luma's mapper in **Remote → Settings** if enabled. Choose **Restore at startup**,
+  confirm the filename and fully restart the TV.
+
+Only recognized `start_magic_mapper` and `inputhook` scripts can be moved to
+`/var/lib/webosbrew/magic-mapper/paused-startup`. The app leaves unfamiliar scripts
+alone and refuses to overwrite a replacement. Restore any script you want to use
+again before uninstalling. A session marker can outlast the app that created it.
 
 ### Using the mapper from a launcher
 
