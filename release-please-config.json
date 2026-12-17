@@ -4,7 +4,14 @@
     ".": {
       "release-type": "simple",
       "changelog-path": "CHANGELOG.md",
-      "include-component-in-tag": false
+      "include-component-in-tag": false,
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "appinfo.json",
+          "jsonpath": "$.version"
+        }
+      ]
     }
   }
 }

@@ -456,9 +456,9 @@ Releases are managed by [Release Please](https://github.com/googleapis/release-p
 conventional commits on `main`, keeps a release pull request open carrying the next version and a
 generated `CHANGELOG.md`, and tags the release once that pull request is merged.
 
-Release Please tracks the version in `version.txt` and its release manifest. CI passes the
-tag to the packager through `RELEASE_TAG`. The packager writes the version into the IPK,
-package metadata and feed without changing the source `appinfo.json`. CI uploads the IPK,
+Release Please updates `version.txt`, the release manifest and `appinfo.json` in the same pull
+request. Local builds read the version from `appinfo.json`. CI passes the release tag through
+`RELEASE_TAG` to set the version in the IPK, package metadata and feed. CI uploads the IPK,
 manifest, `repo.json`, and icon to the release. For the latest release, CI also copies the
 verified index to the `feed` branch. That branch contains only `repo.json`.
 
