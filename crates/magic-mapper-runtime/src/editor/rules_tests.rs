@@ -46,7 +46,7 @@ fn apps(m: &mut Model) {
 fn legacy_short_is_preserved_when_adding_and_removing_gestures() {
     let short = json!({"function":"screen_off","appId":"youtube"});
     let mut m = open(short.clone());
-    choose(&mut m, &["Long press", "Everyday actions", "Disable it"]);
+    choose(&mut m, &["Long press", "Basic", "Disable it"]);
     let both = binding(&mut m);
     assert_eq!(both, json!({"short":short,"long":"disabled"}));
     let mut m = open(both.clone());
@@ -90,7 +90,7 @@ fn app_rule_uses_distinct_foreground_and_destination_apps() {
     let mut m = open(json!("disabled"));
     choose(&mut m, &["App rules", "Choose an app"]);
     apps(&mut m);
-    choose(&mut m, &["YouTube", "Everyday actions", "Open an app"]);
+    choose(&mut m, &["YouTube", "Basic", "Open an app"]);
     apps(&mut m);
     choose(&mut m, &["Netflix", "Save action"]);
     assert_eq!(
@@ -132,7 +132,7 @@ fn replacement_and_removal_target_one_sequence_item_only() {
             "App rules",
             "Every app",
             "Change action",
-            "Everyday actions",
+            "Basic",
             "Disable it",
         ],
     );
@@ -347,7 +347,7 @@ fn standalone_backup_keeps_focus_and_checks_the_reviewed_digest() {
 #[test]
 fn copying_a_button_requires_ok_to_arm_target_capture() {
     let mut m = open(json!("disabled"));
-    choose(&mut m, &["Single press", "Everyday actions"]);
+    choose(&mut m, &["Single press", "Basic"]);
     m.select(
         m.rows()
             .iter()

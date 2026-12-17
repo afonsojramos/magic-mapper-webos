@@ -183,7 +183,11 @@ impl<'a> Display<'a> {
         for word in s.split_whitespace() {
             if index < lines
                 && !line.is_empty()
-                && self.width(&line, size, false) + self.width(word, size, false) + 8 > width
+                && self.width(&line, size, false)
+                    + self.width(word, size, false)
+                    + i32::from(size)
+                    + 8
+                    > width
             {
                 self.line(&line, (at.0, y), width, size, false, color)?;
                 y += size as i32 + 8;
@@ -238,6 +242,10 @@ impl<'a> Display<'a> {
     // Headings are painted outside the row hit boxes and never receive focus.
     fn settings_heading(&mut self, op: &Op, y: i32) -> DrawResult {
         let title = match op {
+            Op::Request(Request::Status) => {
+                self.center("!", Rect::new(1264, y - 15, 26, 28), 21, true, LIME)?;
+                "STARTUP"
+            }
             Op::Request(Request::Settings(_)) => {
                 self.rect(Rect::new(1269, y - 12, 14, 24), LIME)?;
                 self.rect(Rect::new(1271, y - 10, 10, 20), PANEL)?;
@@ -319,7 +327,7 @@ impl<'a> Display<'a> {
         let title = if model.status.is_null() && model.busy {
             "Checking…".into()
         } else if model.running() && model.installed() {
-            "+   Add button".into()
+            "Map Button".into()
         } else {
             model.main[1].title.clone()
         };
@@ -343,7 +351,7 @@ impl<'a> Display<'a> {
             } else {
                 (
                     "Choose your first button",
-                    "Select Add button, then press a button on your remote.",
+                    "Select Map Button, then press the button you want to change.",
                 )
             };
             self.line(heading, (96, 413), 1500, 32, true, WHITE)?;
@@ -402,14 +410,37 @@ impl<'a> Display<'a> {
     fn overlay(&mut self, model: &Model) -> DrawResult {
         self.targets.clear();
         self.rect(Rect::new(0, 0, 1920, 1080), Color::RGBA(0, 0, 0, 182))?;
-        self.rect(Rect::new(1200, 0, 720, 1080), PANEL)?;
         if let Some(prompt) = &model.discovery {
-            let (title, hint) = prompt.copy();
-            self.line("BUTTON DISCOVERY", (1264, 98), 600, 17, true, LIME)?;
-            self.line(title, (1264, 166), 600, 40, true, WHITE)?;
-            self.wrapped(hint, (1264, 229), 592, 23, 3, MUTE)?;
+            let (title, hint) = match prompt {
+                crate::model::DiscoveryPrompt::Source => (
+                    "Press a button to continue",
+                    "Press and release the button you want to map.",
+                ),
+                crate::model::DiscoveryPrompt::Target => (
+                    "Press the target button",
+                    "The first button will act like this one.",
+                ),
+            };
+            self.rect(Rect::new(544, 342, 832, 396), PANEL)?;
+            // Remote silhouette and highlighted OK pad, aligned to the dialog center.
+            self.rect(Rect::new(938, 387, 44, 84), LIME)?;
+            self.rect(Rect::new(942, 391, 36, 76), PANEL)?;
+            self.rect(Rect::new(949, 402, 8, 4), LIME)?;
+            self.rect(Rect::new(963, 402, 8, 4), LIME)?;
+            self.rect(Rect::new(949, 416, 22, 22), LIME)?;
+            self.rect(Rect::new(949, 448, 22, 5), LIME)?;
+            self.center(title, Rect::new(570, 497, 780, 62), 38, true, WHITE)?;
+            self.center(hint, Rect::new(570, 565, 780, 44), 23, false, MUTE)?;
+            self.center(
+                "Back   Cancel",
+                Rect::new(570, 653, 780, 42),
+                19,
+                true,
+                LIME,
+            )?;
             return Ok(());
         }
+        self.rect(Rect::new(1200, 0, 720, 1080), PANEL)?;
         let Some(p) = model.panels.last() else {
             return Ok(());
         };
@@ -421,10 +452,8 @@ impl<'a> Display<'a> {
             p.rows.first().map(|r| &r.op),
             Some(Op::Categories | Op::ConfirmReplacement)
         ) && matches!(p.rows.get(1).map(|r| &r.op), Some(Op::Gesture(1)));
-        let settings = matches!(
-            p.rows.first().map(|r| &r.op),
-            Some(Op::Request(Request::Install | Request::Settings(_)))
-        );
+        let settings = p.is_settings();
+        let warning_first = settings && matches!(p.rows[0].op, Op::Request(Request::Status));
         let mut y = if settings {
             166
         } else if p.hint.is_empty() {
@@ -435,13 +464,14 @@ impl<'a> Display<'a> {
         for (i, row) in p.rows.iter().enumerate().skip(start).take(p.visible_rows()) {
             if settings
                 && (i == 0
+                    || (warning_first && i == 1)
                     || matches!(
                         row.op,
                         Op::Request(Request::Start | Request::Stop) | Op::Uninstall
                     ))
             {
-                self.settings_heading(&row.op, y + 24)?;
-                y += 50;
+                self.settings_heading(&row.op, y + if warning_first { 19 } else { 24 })?;
+                y += if warning_first { 38 } else { 50 };
             } else if i > start
                 && (matches!(row.op, Op::Rules | Op::Save)
                     || matches!(row.op, Op::Gesture(1))
@@ -490,7 +520,7 @@ impl<'a> Display<'a> {
                     sub,
                 )?;
             }
-            if row.opens_menu() {
+            if row.opens_menu() || p.opens_startup(i) {
                 self.line("›", (1812, y + 52), 32, 26, false, sub)?;
             }
             if !focus {
