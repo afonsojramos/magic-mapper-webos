@@ -20,6 +20,9 @@ The native SDL event decoder, Luna client, SDK setup and SDL verification also a
 from the revision above. The package includes the license in
 `licenses/LICENSE.luma`.
 
+The startup recovery flow, button capture dialog and menu labels adapt
+[Florentin Eckl's work on Luma](https://github.com/ecklf/lg-luma/pull/469).
+
 ## SDL-webOS
 
 The package includes SDL-webOS 2.30.12-webos.5 from
