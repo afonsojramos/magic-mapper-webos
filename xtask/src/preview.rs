@@ -81,11 +81,11 @@ impl Preview<'_> {
         self.ui(&[
             HOME,
             &capture("buttons"),
-            "down,ok,expect=Alexa,ok,expect=What should it do?",
+            "down,right,expect=Alexa,right,expect=What should it do?",
             &capture("catalog"),
             "down,ok,expect=Picture & screen,down,down,ok,expect=Set OLED light,right",
             &capture("level"),
-            "back,expect=Picture & screen,back,expect=What should it do?,back,expect=Alexa,back",
+            "back,expect=Picture & screen,back,expect=What should it do?,left,expect=Alexa,left",
             HOME,
             "click=1690:207,key=1044,expect=What should it do?,ok,ok",
             HOME,
@@ -115,20 +115,20 @@ impl Preview<'_> {
         )?;
 
         self.ui(&[
-            "click=1790:84,expect=Settings,down,ok,up,ok,expect=Disable the pointer?",
-            "back,expect=Settings,down,down,down,ok,expect=What the mapper sees",
+            "click=1790:84,expect=Settings,down,ok,up,right,ok,expect=Settings",
+            "ok,expect=Settings,down,down,down,right,expect=What the mapper sees",
             "back,down,ok,expect=Uninstall Magic Mapper?,back,back",
             HOME,
         ])?;
         let state = self.status()?;
         check("enable IR", &state["settings"]["ir_input_enabled"], true)?;
         check(
-            "cancel pointer change",
+            "re-enable pointer",
             &state["settings"]["block_mouse"],
             false,
         )?;
         self.ui(&[
-            "up,ok,ok,down,ok,expect=Settings,back,down,down,ok,expect=Alexa,down,ok",
+            "up,right,ok,expect=Settings,left,down,down,right,expect=Alexa,down,down,down,down,right,ok",
             HOME,
         ])?;
         let state = self.status()?;
@@ -184,7 +184,13 @@ impl Preview<'_> {
         self.catalog()?;
         let original = self.status()?["config"].clone();
         let backup = "up,ok,down,down,down,down,down,down,ok,expect=Mapping backup";
-        self.ui(&[backup, "down,ok", HOME])?;
+        self.ui(&[
+            backup,
+            "ok,expect=Mapping backup",
+            &capture("export"),
+            "left,left",
+            HOME,
+        ])?;
         let preset = "ok,key=398,down,down,ok,down,down,down,down,down,ok,expect=Home Assistant,ok,text=demo";
         self.ui(&[
             preset,
@@ -203,15 +209,17 @@ impl Preview<'_> {
             json!({"method":"POST","url":"http://homeassistant.local:8123/api/webhook/demo"}),
         )?;
         self.ui(&[
-            "ok,key=398,expect=Red,down,down,ok,expect=What should it do?,ok,ok",
+            "ok,key=398,expect=Red,down,right,expect=What should it do?,ok,ok",
             HOME,
         ])?;
         self.ui(&[
-            "ok,key=398,down,down,down,ok,down,ok,down,down,ok,right,down,down,ok",
+            "ok,key=398,down,down,right,down,ok,down,down,ok,right,down,down,ok",
             HOME,
         ])?;
         self.ui(&[
-            "ok,key=398,down,down,down,down,ok,expect=App rules",
+            "ok,key=398,expect=Red",
+            &capture("gestures"),
+            "down,down,down,right,expect=App rules",
             &capture("rules"),
             "ok,ok,expect=What should it do?,ok,ok",
             HOME,
@@ -221,7 +229,11 @@ impl Preview<'_> {
         check("double press", &red["double"]["inputs"]["backlight"], 51)?;
         check("app rule", &red["short"][0]["appId"], "com.ecklf.luma")?;
         check("fallback", &red["short"][1]["appId"], "!")?;
-        self.ui(&[backup, "down,down,ok", HOME])?;
+        self.ui(&[
+            backup,
+            "down,ok,expect=Mapping backup,back,expect=Settings,back",
+            HOME,
+        ])?;
         check("import snapshot", &self.status()?["config"], original)?;
         self.ui(&["up,ok,down,down,down,down,ok,down,ok"])?;
         let state = self.status()?;

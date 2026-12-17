@@ -19,7 +19,7 @@ This independent Homebrew app implements the button and action rules of
 - Make one remote button behave like another.
 - Adjust OLED light, energy saving, eye comfort, Dynamic Tone Mapping, and screen power.
 - Send IR, HDMI-CEC, TCP, and webhook commands, toggle PicCap, or toggle Bluetooth.
-- Disable the Magic Remote pointer globally through a guarded, reversible setting.
+- Turn the Magic Remote pointer on or off across the TV in **Settings**.
 - Listen to infrared remote input alongside Bluetooth so mapped buttons keep working when Bluetooth
   is off.
 - Restore individual buttons or remove Magic Mapper cleanly from the TV.

@@ -179,6 +179,44 @@ pub struct Row {
     pub op: Op,
 }
 impl Row {
+    /// Right follows a chevron. Writes, tests and confirmations require OK.
+    pub fn opens_menu(&self) -> bool {
+        match &self.op {
+            Op::Request(
+                Request::Discover { target: false }
+                | Request::Apps
+                | Request::Logs
+                | Request::Status,
+            )
+            | Op::Settings
+            | Op::Backup
+            | Op::HomeAssistant
+            | Op::Edit(_)
+            | Op::ListButtons(_)
+            | Op::Pick(_, false)
+            | Op::ConfirmRestore
+            | Op::ConfirmReplacement
+            | Op::Gesture(_)
+            | Op::Rules
+            | Op::PickApp
+            | Op::EditRule(_)
+            | Op::AddRule(_)
+            | Op::Test
+            | Op::Categories
+            | Op::Category(_)
+            | Op::App(_)
+            | Op::Uninstall
+            | Op::Pointer => true,
+            // Target discovery saves the next key immediately, including a navigation key.
+            Op::Choose(id) => !matches!(id.as_str(), "disabled" | "press_button"),
+            Op::Field(f) => !matches!(
+                text(&f["type"]),
+                "integer" | "number" | "choice" | "boolean"
+            ),
+            _ => false,
+        }
+    }
+
     fn new(title: impl Into<String>, detail: impl Into<String>, op: Op) -> Self {
         Self {
             title: title.into(),
@@ -439,7 +477,18 @@ impl Model {
         {
             return;
         }
-        if dx == 0 || self.panels.is_empty() {
+        if dx != 0 && !self.launcher {
+            if dx < 0 && !self.panels.is_empty() {
+                self.back();
+            } else if dx > 0
+                && self
+                    .rows()
+                    .get(self.selection())
+                    .is_some_and(Row::opens_menu)
+            {
+                self.activate();
+            }
+        } else if dx == 0 || self.panels.is_empty() {
             self.select(self.selection().saturating_add_signed((dx + dy) as isize));
         }
     }
@@ -673,6 +722,13 @@ impl Model {
         };
         if self.launcher {
             rows.retain(|row| !matches!(row.op, Op::Uninstall));
+        } else {
+            rows.retain(|row| !matches!(row.op, Op::Close));
+            if let Some(pointer) = rows.iter_mut().find(|row| matches!(row.op, Op::Pointer)) {
+                let blocked = settings["block_mouse"] == true;
+                pointer.detail = if blocked { "Off" } else { "On" }.into();
+                pointer.op = Op::Request(Request::Settings(json!({"block_mouse": !blocked})));
+            }
         }
         self.panels.push(Panel::new(
             "Magic Mapper",
@@ -995,7 +1051,12 @@ impl Model {
         }
         let Some(op) = self.selected() else { return };
         match op {
-            Op::Request(job) => self.request(job),
+            Op::Request(job) => {
+                if !self.launcher && matches!(job, Request::Export | Request::Import(_)) {
+                    self.refresh_backup();
+                }
+                self.request(job)
+            }
             Op::Settings if !self.status.is_null() => self.settings(),
             Op::Settings => self.request(Request::Status),
             Op::Backup => self.backup(),
@@ -1243,7 +1304,7 @@ mod tests {
             let mut m = model(json!({"red":binding}));
             m.select(2);
             m.activate();
-            m.select(1);
+            assert_eq!(m.rows()[0].title, "Single press");
             m.activate();
             let panel = m.panels.last().unwrap();
             assert!(panel.hint.contains("replaces"));

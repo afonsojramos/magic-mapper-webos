@@ -368,8 +368,20 @@ impl<'a> Display<'a> {
         self.line(&p.title, (1264, 148), 592, 38, false, WHITE)?;
         self.wrapped(&p.hint, (1264, 196), 592, 19, 3, MUTE)?;
         let start = p.start;
+        let overview = matches!(
+            p.rows.first().map(|r| &r.op),
+            Some(Op::Categories | Op::ConfirmReplacement)
+        ) && matches!(p.rows.get(1).map(|r| &r.op), Some(Op::Gesture(1)));
+        let mut y = if p.hint.is_empty() { 202 } else { 286 };
         for (i, row) in p.rows.iter().enumerate().skip(start).take(PANEL_ROWS) {
-            let y = 286 + ((i - start) * 94) as i32;
+            if i > start
+                && (matches!(row.op, Op::Rules | Op::Backup | Op::Save)
+                    || matches!(row.op, Op::Gesture(1))
+                        && matches!(p.rows[i - 1].op, Op::Category(_)))
+            {
+                y += 16;
+            }
+            let inline = overview && i < 3;
             let focus = i == p.focus;
             let fg = if focus { DARK } else { WHITE };
             let sub = if focus { LINE } else { MUTE };
@@ -377,19 +389,39 @@ impl<'a> Display<'a> {
             self.button(i, rect, focus, PANEL)?;
             self.line(
                 &row.title,
-                (1282, y + if row.detail.is_empty() { 52 } else { 32 }),
+                (
+                    1282,
+                    y + if inline || row.detail.is_empty() {
+                        52
+                    } else {
+                        32
+                    },
+                ),
                 ROW_TITLE_WIDTH,
                 ROW_TITLE_SIZE,
                 true,
                 fg,
             )?;
-            self.wrapped(&row.detail, (1282, y + 57), 516, 16, 2, sub)?;
-            if !matches!(row.op, Op::Info) {
+            if inline {
+                let width = self.width(&row.detail, 18, false).min(348);
+                self.line(
+                    &row.detail,
+                    (1794 - width, y + 52),
+                    width + 18,
+                    18,
+                    false,
+                    sub,
+                )?;
+            } else {
+                self.wrapped(&row.detail, (1282, y + 57), 516, 16, 2, sub)?;
+            }
+            if row.opens_menu() {
                 self.line("›", (1812, y + 52), 32, 26, false, sub)?;
             }
             if !focus {
                 self.rect(Rect::new(1264, y + 87, 592, 1), LINE)?;
             }
+            y += 94;
         }
         self.line(
             "Back   Return      OK   Select",
@@ -457,7 +489,7 @@ impl<'a> Display<'a> {
         self.keyboard(model)?;
         let message = if !model.error.is_empty() {
             model.error.as_str()
-        } else if model.busy && model.discovery.is_none() {
+        } else if model.busy && !model.status.is_null() && model.discovery.is_none() {
             "Working…"
         } else {
             model.toast.as_str()
