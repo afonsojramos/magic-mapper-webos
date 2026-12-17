@@ -996,3 +996,79 @@ fn startup_custom_native_hook_survives_controller_operations() {
     p.ok(&["uninstall"]);
     assert_eq!(fs::read_to_string(hook).unwrap(), script);
 }
+
+#[test]
+fn startup_backup_inspection_holds_the_lock_through_launcher_cleanup() {
+    use magic_mapper_runtime::Runtime;
+    use std::os::unix::fs::symlink;
+    let p = Preview::new("backup-lock");
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_mapperctl"));
+    let host = Runtime::embedded_preview(p.0.clone(), exe.clone()).unwrap();
+    let rt = Runtime::preview(p.0.clone(), exe).unwrap();
+    let name = "start_magic_mapper";
+    let inspect = || host.inspect_startup_backup(name).unwrap();
+    for invalid in ["", "../inputhook", "z-magic-mapper", "/tmp/inputhook"] {
+        assert!(host.inspect_startup_backup(invalid).is_err());
+    }
+    let hooks = p.0.join("init.d");
+    fs::create_dir(&hooks).unwrap();
+    let live = hooks.join(name);
+    let absent = inspect();
+    assert!(!absent.is_present() && !absent.hook_present());
+    assert!(!p.0.join("paused-startup").exists());
+    drop(absent);
+    fs::write(&live, "/usr/bin/python3 -u /home/root/magic_mapper.py").unwrap();
+    let disable = rt.startup_actions().pop().unwrap();
+    let current = inspect();
+    assert!(current.hook_present() && !current.is_present());
+    assert!(rt.change_startup(&disable.digest).is_err());
+    drop(current);
+    rt.change_startup(&disable.digest).unwrap();
+    let restore = rt.startup_actions().pop().unwrap();
+    let paused = inspect();
+    assert!(paused.is_present() && !paused.hook_present());
+    assert!(rt.inspect_startup_backup(name).is_err());
+    assert!(rt.change_startup(&restore.digest).is_err());
+    drop(paused);
+    assert!(
+        !host
+            .inspect_startup_backup("inputhook")
+            .unwrap()
+            .is_present()
+    );
+    symlink("missing", &live).unwrap();
+    let occupied = inspect();
+    assert!(occupied.hook_present() && occupied.is_present());
+    drop(occupied);
+    fs::remove_file(&live).unwrap();
+    rt.change_startup(&restore.digest).unwrap();
+    fs::remove_file(live).unwrap();
+    let gone = inspect();
+    assert!(!gone.is_present() && !gone.hook_present());
+}
+
+#[test]
+fn startup_backup_inspection_fails_closed_on_unsafe_or_corrupt_files() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let p = Preview::new("backup-unsafe");
+    let rt =
+        magic_mapper_runtime::Runtime::preview(p.0.clone(), env!("CARGO_BIN_EXE_mapperctl").into())
+            .unwrap();
+    let inspect = || rt.inspect_startup_backup("inputhook");
+    let dir = p.0.join("paused-startup");
+    symlink("missing", &dir).unwrap();
+    assert!(inspect().is_err());
+    fs::remove_file(&dir).unwrap();
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(inspect().is_err());
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let bad = dir.join("inputhook.bad");
+    symlink("missing", &bad).unwrap();
+    assert!(inspect().is_err());
+    fs::remove_file(&bad).unwrap();
+    fs::write(&bad, "damaged").unwrap();
+    assert!(inspect().is_err());
+    fs::remove_file(bad).unwrap();
+    assert!(!inspect().unwrap().is_present());
+}

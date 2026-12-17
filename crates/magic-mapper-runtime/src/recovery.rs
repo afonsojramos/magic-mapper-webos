@@ -113,6 +113,19 @@ fn private_dir(path: &Path) -> Result<bool> {
     }
 }
 
+fn backup_hash<'a>(file: &'a std::ffi::OsStr, prefix: &str) -> Option<&'a [u8]> {
+    // A non-UTF-8 suffix is a corrupt backup, not an unrelated file.
+    file.as_encoded_bytes().strip_prefix(prefix.as_bytes())
+}
+
+#[test]
+fn malformed_backup_name_cannot_be_mistaken_for_absence() {
+    use std::os::unix::ffi::OsStrExt;
+    let file = std::ffi::OsStr::from_bytes(b"inputhook.\xff");
+    assert!(backup_hash(file, "inputhook.").is_some());
+    assert!(backup_hash(file, "start_magic_mapper.").is_none());
+}
+
 fn backup(store: &Store, name: &str) -> Result<Option<Script>> {
     let dir = store.path(BACKUPS);
     if !private_dir(&dir)? {
@@ -123,17 +136,59 @@ fn backup(store: &Store, name: &str) -> Result<Option<Script>> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let file = entry.file_name();
-        let Some(expected) = file.to_str().and_then(|f| f.strip_prefix(&prefix)) else {
+        let Some(expected) = backup_hash(&file, &prefix) else {
             continue;
         };
         let saved = script(&entry.path())?.ok_or("Missing startup backup.")?;
-        if found.is_some() || expected != saved.hash || startup_mapper(name, &saved.body).is_none()
+        if found.is_some()
+            || expected != saved.hash.as_bytes()
+            || startup_mapper(name, &saved.body).is_none()
         {
             return Err("Startup backup changed. Review it before restoring.".into());
         }
         found = Some(saved);
     }
     Ok(found)
+}
+
+/// A read-only check of one legacy mapper's files. Keep this guard alive
+/// while updating launcher bookkeeping, then drop it to release the controller
+/// lock. Other controller writes fail immediately while the guard is held.
+#[must_use]
+pub struct StartupBackup {
+    _transaction: controller::Transaction,
+    present: bool,
+    hook_present: bool,
+}
+
+impl StartupBackup {
+    /// Whether a validated backup exists, even if restoration is currently blocked.
+    pub fn is_present(&self) -> bool {
+        self.present
+    }
+
+    /// Whether the original startup path is occupied, including by a dangling symlink.
+    /// This does not establish ownership or authorize changing that path.
+    pub fn hook_present(&self) -> bool {
+        self.hook_present
+    }
+}
+
+pub(crate) fn inspect_backup(store: &Store, name: &str) -> Result<StartupBackup> {
+    if !LEGACY.contains(&name) {
+        return Err("Unknown startup script.".into());
+    }
+    let transaction = controller::transaction(store)?;
+    let hook_present = match fs::symlink_metadata(store.hooks.join(name)) {
+        Ok(_) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    Ok(StartupBackup {
+        _transaction: transaction,
+        present: backup(store, name)?.is_some(),
+        hook_present,
+    })
 }
 
 fn inspect(store: &Store, name: &str) -> Result<Option<(Action, Script)>> {

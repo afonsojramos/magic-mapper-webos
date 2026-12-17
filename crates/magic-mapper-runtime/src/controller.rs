@@ -382,7 +382,14 @@ pub(crate) fn test_action(store: &Store, value: &Value) -> Result<Value> {
 
 // Another thread can fork while we hold a flock. Closing our descriptor
 // alone would leave the lock held until that child reaches exec.
-struct Transaction(fs::File);
+pub(crate) struct Transaction(fs::File);
+
+pub(crate) fn transaction(store: &Store) -> Result<Transaction> {
+    let lock = fs::File::open(&store.dir)?;
+    lock.try_lock()
+        .map_err(|_| "Another Magic Mapper operation is in progress")?;
+    Ok(Transaction(lock))
+}
 
 impl Drop for Transaction {
     fn drop(&mut self) {
@@ -436,10 +443,7 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
         return Ok(json!({"status":status(store)?}));
     }
     // Serialize the entire stop / replace / restart transaction across controllers.
-    let lock = fs::File::open(&store.dir)?;
-    lock.try_lock()
-        .map_err(|_| "Another Magic Mapper operation is in progress")?;
-    let _transaction = Transaction(lock);
+    let _transaction = transaction(store)?;
     if cmd == "change-startup" {
         let changed = crate::recovery::apply(store, value.ok_or("Missing startup confirmation")?)?;
         let mut result = recovery_status(store);

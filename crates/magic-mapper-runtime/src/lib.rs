@@ -78,6 +78,13 @@ impl Runtime {
         recovery::actions(&self.0)
     }
 
+    /// Check the backup and live path for `start_magic_mapper` or `inputhook`.
+    /// The returned guard holds the controller lock. On any error, including
+    /// contention, an unsafe backup or an unknown filename, keep the pause record.
+    pub fn inspect_startup_backup(&self, filename: &str) -> Result<recovery::StartupBackup> {
+        recovery::inspect_backup(&self.0, filename)
+    }
+
     /// Apply one confirmed startup change under the controller lock. Recheck
     /// after a stale confirmation. Other applications keep running until reboot.
     pub fn change_startup(&self, digest: &str) -> Result<Value> {
