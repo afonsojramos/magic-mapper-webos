@@ -1,5 +1,5 @@
 {
   "crates/magic-mapper-core": "1.0.0",
-  "crates/magic-mapper-webos": "1.0.0",
+  "crates/magic-mapper-webos": "1.0.1",
   "crates/magic-mapper-runtime": "1.3.1"
 }

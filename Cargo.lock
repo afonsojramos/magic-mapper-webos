@@ -236,7 +236,7 @@ dependencies = [
 
 [[package]]
 name = "magic-mapper-webos"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "libc",
  "magic-mapper-core",
