@@ -110,6 +110,22 @@ impl Runtime {
         Ok(controller::handle(&self.0, "apps", None)?["apps"].take())
     }
 
+    /// Check app enumeration once. Returns a count instead of installed names,
+    /// or redacted service diagnostics if the query fails.
+    pub fn debug_apps(&self) -> Result<Value> {
+        controller::handle(&self.0, "debug", Some("apps"))
+    }
+
+    /// Request detailed action failures in the local log for 60 seconds, or
+    /// stop early. A restart ends the session. Existing log entries remain.
+    pub fn debug_actions(&self, enable: bool) -> Result<Value> {
+        controller::handle(
+            &self.0,
+            "debug",
+            Some(if enable { "actions" } else { "off" }),
+        )
+    }
+
     pub fn capabilities(&self) -> Result<Value> {
         Ok(controller::handle(&self.0, "capabilities", None)?["capabilities"].take())
     }

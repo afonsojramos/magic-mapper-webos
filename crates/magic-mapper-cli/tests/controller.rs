@@ -1075,3 +1075,57 @@ fn startup_backup_inspection_fails_closed_on_unsafe_or_corrupt_files() {
     fs::remove_file(bad).unwrap();
     assert!(!inspect().unwrap().is_present());
 }
+
+#[test]
+fn debugging_is_explicit_scoped_and_temporary() {
+    let p = Preview::new("debug");
+    assert_eq!(p.call(&["debug", "actions"])["ok"], false);
+    let summary = p.ok(&["debug", "apps"]);
+    assert_eq!(summary, json!({"ok":true,"count":2,"preview":true}));
+    assert_eq!(p.ok(&["apps"])["apps"].as_array().unwrap().len(), 2);
+    p.ok(&["start"]);
+    let debug = || p.ok(&["status"])["status"]["debugActions"] == true;
+    assert!(!debug());
+    for invalid in [&["debug"][..], &["debug", "forever"]] {
+        assert_eq!(p.call(invalid)["ok"], false);
+    }
+    p.ok(&["debug", "actions"]);
+    p.until(debug);
+    p.ok(&["debug", "off"]);
+    p.until(|| !debug());
+    p.ok(&["debug", "actions"]);
+    p.until(debug);
+    p.ok(&["restart"]);
+    assert!(!debug());
+    assert!(
+        !p.ok(&["status"])["status"]["settings"]
+            .as_object()
+            .unwrap()
+            .contains_key("debugActions")
+    );
+}
+
+#[test]
+fn legacy_mapper_cannot_acknowledge_debug_requests() {
+    let p = Preview::new("legacy-debug");
+    let lock = fs::File::create(p.0.join("daemon.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let _socket = UnixDatagram::bind(p.0.join("control.sock")).unwrap();
+    fs::write(
+        p.0.join("status.json"),
+        br#"{"active":true,"version":"1.3.2"}"#,
+    )
+    .unwrap();
+    for mode in ["off", "actions"] {
+        let reply = p.call(&["debug", mode]);
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap().contains("Restart"));
+    }
+    fs::write(
+        p.0.join("status.json"),
+        br#"{"active":false,"waitingForRemote":true}"#,
+    )
+    .unwrap();
+    let reply = p.call(&["debug", "actions"]);
+    assert_eq!(reply["error"], "Wait for the remote to connect first.");
+}
