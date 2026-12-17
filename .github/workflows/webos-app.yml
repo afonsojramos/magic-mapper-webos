@@ -34,7 +34,7 @@ jobs:
   # Releases published by Release Please build through release-please.yml instead:
   # events raised by GITHUB_TOKEN do not start another workflow run.
   release:
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')
     needs: check
     permissions:
       contents: write

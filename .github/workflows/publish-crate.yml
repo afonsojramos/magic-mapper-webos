@@ -1,6 +1,8 @@
 name: Publish Rust crate
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       crate:
@@ -23,23 +25,64 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: publish-${{ inputs.crate }}
-  cancel-in-progress: false
-
 jobs:
-  verify:
+  releases:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      packages: ${{ steps.plan.outputs.packages }}
+    steps:
+      - uses: googleapis/release-please-action@v5
+        if: github.event_name == 'push'
+        id: release
+        with:
+          config-file: release-please-crates.json
+          manifest-file: .release-please-crates-manifest.json
+      - name: Select newly tagged crates or the manual selection
+        id: plan
+        env:
+          CORE_VERSION: ${{ steps.release.outputs['crates/magic-mapper-core--version'] }}
+          CORE_SHA: ${{ steps.release.outputs['crates/magic-mapper-core--sha'] }}
+          WEBOS_VERSION: ${{ steps.release.outputs['crates/magic-mapper-webos--version'] }}
+          WEBOS_SHA: ${{ steps.release.outputs['crates/magic-mapper-webos--sha'] }}
+          RUNTIME_VERSION: ${{ steps.release.outputs['crates/magic-mapper-runtime--version'] }}
+          RUNTIME_SHA: ${{ steps.release.outputs['crates/magic-mapper-runtime--sha'] }}
+          CRATE: ${{ inputs.crate }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          packages=$(jq -cn '
+            if env.GITHUB_EVENT_NAME == "workflow_dispatch" then
+              [{crate: env.CRATE, version: env.VERSION, ref: env.GITHUB_SHA}]
+            else
+              [{crate: "magic-mapper-core", version: env.CORE_VERSION, ref: env.CORE_SHA},
+               {crate: "magic-mapper-webos", version: env.WEBOS_VERSION, ref: env.WEBOS_SHA},
+               {crate: "magic-mapper-runtime", version: env.RUNTIME_VERSION, ref: env.RUNTIME_SHA}]
+              | map(select(.version != ""))
+            end
+            | if all(.[]; .ref | test("^[a-f0-9]{40}$")) then .
+              else error("Missing release commit") end')
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: releases
+    if: needs.releases.outputs.packages != '[]'
+    strategy:
+      matrix:
+        package: ${{ fromJSON(needs.releases.outputs.packages) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ matrix.package.ref }}
           persist-credentials: false
       - uses: jdx/mise-action@v3
       - name: Check the release selection
         env:
-          CRATE: ${{ inputs.crate }}
-          VERSION: ${{ inputs.version }}
+          CRATE: ${{ matrix.package.crate }}
+          VERSION: ${{ matrix.package.version }}
         run: |
           case "$CRATE" in
             magic-mapper-core|magic-mapper-webos|magic-mapper-runtime) ;;
@@ -55,8 +98,16 @@ jobs:
       - run: mbx package --locked -p magic-mapper-core -p magic-mapper-webos -p magic-mapper-runtime
 
   publish:
-    needs: verify
-    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: [releases, verify]
+    if: github.event_name == 'push' || inputs.publish
+    strategy:
+      # Cargo waits for each new dependency to appear in the registry.
+      max-parallel: 1
+      matrix:
+        package: ${{ fromJSON(needs.releases.outputs.packages) }}
+    concurrency:
+      group: publish-${{ matrix.package.crate }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -64,13 +115,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ matrix.package.ref }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.93.0
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
       - name: Publish the verified version
         env:
-          CRATE: ${{ inputs.crate }}
-          VERSION: ${{ inputs.version }}
+          CRATE: ${{ matrix.package.crate }}
+          VERSION: ${{ matrix.package.version }}
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: cargo publish --locked --registry crates-io -p "$CRATE@$VERSION"

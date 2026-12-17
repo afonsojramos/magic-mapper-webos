@@ -464,15 +464,20 @@ verified index to the `feed` branch. That branch contains only `repo.json`.
 
 ### Publish a Rust library
 
-The three libraries have their own versions in their crate manifests. App tags only release the TV
-package. For a library release, update its version and lockfile, adjust the workspace dependency
-on `magic-mapper-core` if needed, and merge the change to `main`.
+Release Please opens a separate pull request for each library with releasable changes.
+It updates the crate manifest, changelog, workspace lockfile and any workspace version
+requirement. Merge dependency releases first and wait for each version to appear on
+crates.io before merging a dependent release.
 
-Run **Actions → Publish Rust crate** on `main`. Choose the library and enter its exact version.
-The default run checks the selection, tests, documentation, and package archives. Select **Publish
-to crates.io after verification** to publish. If the adapter needs a new core version, publish
-the core first. GitHub obtains a temporary token for the publish job. docs.rs builds the API
-reference from the published archive.
+Merging a library release creates a tag such as `magic-mapper-runtime-v1.2.0`.
+**Publish Rust crate** tests and packages the tagged source, then publishes through
+crates.io Trusted Publishing. Library tags leave the latest TV release and Homebrew
+feed unchanged.
+
+To retry a failed publish, rerun the failed GitHub Actions jobs. For a manual check,
+run **Actions → Publish Rust crate** on `main` with the crate and its exact version.
+The workflow only publishes a manual run if you select **Publish to crates.io after
+verification**. Check crates.io first to avoid uploading an existing version.
 
 For the first release of a new crate, crates.io requires an API token with permission to publish
 new crates. Use `cargo login` and publish from a clean checkout of `main`. Publish
