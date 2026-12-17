@@ -5,6 +5,7 @@ use magic_mapper_webos::{
     core::{Action, Config, Settings, code},
 };
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Read, Seek, SeekFrom},
     os::unix::{net::UnixDatagram, process::CommandExt},
@@ -287,14 +288,37 @@ fn luma_shortcut(store: &Store, value: Option<&str>) -> Result<Value> {
     Ok(json!({"button":button}))
 }
 
-fn apps(tv: &Tv) -> Result<Value> {
-    let reply = tv.luna("com.webos.service.applicationmanager/listApps", json!({}))?;
+fn visible_app_id(app: &Value) -> Option<&str> {
+    let id = app["id"].as_str()?;
+    // Live TV is a foreground app even on firmware that hides its launcher tile.
+    if id == "com.webos.app.livetv" {
+        return Some(id);
+    }
+    if id.len() > 128
+        || !id
+            .split(['.', '_', '-'])
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+        || matches!(id, "com.webos.app.home" | "com.webos.app.fullhome")
+        || id.starts_with("com.webos.app.hdmi")
+        || id.starts_with("com.webos.app.externalinput.")
+        || app["noDisplay"] == true
+        || app["visible"] == false
+        || app["visible"] == "false"
+    {
+        return None;
+    }
+    // LG also lists background services. Third-party apps often omit visibility.
+    let system = ["com.webos.", "com.palm.", "com.lge."]
+        .iter()
+        .any(|prefix| id.starts_with(prefix));
+    (!system || app["visible"] == true).then_some(id)
+}
+
+fn visible_apps(reply: &Value) -> Result<Value> {
     let mut apps = Vec::new();
+    let mut seen = HashSet::new();
     for app in reply["apps"].as_array().ok_or("Missing app inventory")? {
-        if app["noDisplay"] == true {
-            continue;
-        }
-        let Some(id) = app["id"].as_str().filter(|s| !s.is_empty()) else {
+        let Some(id) = visible_app_id(app).filter(|id| seen.insert(*id)) else {
             continue;
         };
         let title = ["title", "appDescription"]
@@ -409,11 +433,18 @@ fn recovery_status(store: &Store) -> Value {
 pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
     let mut reply = json!({});
     if cmd == "apps" {
-        return Ok(if store.preview {
-            json!({"apps":[{"id":"com.ecklf.luma","title":"Luma","removable":true},{"id":"com.webos.app.browser","title":"Browser","removable":false}]})
+        let reply = if store.preview {
+            json!({"apps":[
+                {"id":"com.ecklf.luma","title":"Luma","removable":true},
+                {"id":"com.webos.app.browser","title":"Browser","visible":true},
+                {"id":"com.webos.app.hdmi1","visible":true},
+                {"id":"com.webos.service.hidden"}
+            ]})
         } else {
-            json!({"apps":apps(&Tv::detect(Default::default())?)?})
-        });
+            Tv::detect(Default::default())?
+                .luna("com.webos.service.applicationmanager/listApps", json!({}))?
+        };
+        return Ok(json!({"apps":visible_apps(&reply)?}));
     }
     if cmd == "capabilities" {
         let piccap = store.preview
@@ -639,5 +670,39 @@ fn uninstall_keeps_mappings_and_hook_until_the_service_accepts() -> Result<()> {
     assert!(!store.installed()?);
     assert!(!store.path(CONFIG).exists());
     fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn pickers_offer_visible_apps_and_keep_live_tv() -> Result<()> {
+    let list = visible_apps(&json!({"apps":[
+        {"id":"com.webos.app.livetv","title":"Live TV","visible":false,"noDisplay":true},
+        {"id":"com.webos.app.browser","visible":true,"appDescription":"Browser"},
+        {"id":"com.ecklf.luma","visible":false},
+        {"id":"com.ecklf.luma","title":"Luma","removable":true},
+        {"id":"com.ecklf.luma","title":"Duplicate"},
+        {"id":"netflix"},
+        {"id":"hidden","visible":"false"},
+        {"id":"service","noDisplay":true},
+        {"id":"com.webos.app.home","visible":true},
+        {"id":"com.webos.app.fullhome","visible":true},
+        {"id":"com.webos.app.hdmi1","visible":true},
+        {"id":"com.webos.app.externalinput.av1","visible":true},
+        {"id":"com.palm.background"},
+        {"id":"com.webos.unlisted","visible":"true"},
+        {"id":"com.lge.unlisted"},
+        {"id":"invalid..id"},
+        {"id":"!"}, {"id":5}, {}
+    ]}))?;
+    assert_eq!(
+        list,
+        json!([
+            {"id":"com.ecklf.luma","title":"Luma","removable":true},
+            {"id":"com.webos.app.browser","title":"Browser","removable":false},
+            {"id":"com.webos.app.livetv","title":"Live TV","removable":false},
+            {"id":"netflix","title":"netflix","removable":false}
+        ])
+    );
+    assert!(visible_apps(&json!({"apps":null})).is_err());
     Ok(())
 }

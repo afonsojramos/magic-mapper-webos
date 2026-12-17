@@ -529,7 +529,10 @@ fn embedded_launcher_uses_its_own_hook_and_the_shared_mapping_store() {
     }
     assert_eq!(p.call(&["configure", &encode(json!({}))])["ok"], false);
     assert_eq!(runtime.status().unwrap()["pid"], state["pid"]);
-    assert_eq!(runtime.apps().unwrap()[0]["id"], "com.ecklf.luma");
+    let apps = runtime.apps().unwrap();
+    assert_eq!(apps.as_array().unwrap().len(), 2);
+    assert_eq!(apps[0]["id"], "com.ecklf.luma");
+    assert_eq!(apps[1]["id"], "com.webos.app.browser");
     assert_eq!(runtime.capabilities().unwrap()["piccap"], true);
     let action = json!({"function":"screen_off"});
     assert_eq!(runtime.test_action(&action).unwrap()["preview"], true);
