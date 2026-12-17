@@ -71,6 +71,14 @@ before calling [Runtime::change_startup]. Refresh after every change or error.
 An empty list means no safe operation is available. Use diagnostics separately
 to display unfamiliar files and session markers.
 
+Use [Runtime::inspect_startup_backup] to check a saved pause record for
+`start_magic_mapper` or `inputhook`. A launcher can retire its record after
+a reboot if both [recovery::StartupBackup::is_present] and
+[recovery::StartupBackup::hook_present] return false. Keep the guard in scope
+through that update and drop it before requesting another controller operation.
+Keep the record if inspection fails. A busy controller, unsafe directory or
+damaged backup prevents verification.
+
 The runtime checks the file again under the controller lock. It moves only known
 Python and LG Input Hook startup scripts to a private backup. A restore requires
 an intact backup, an unused destination and no active mapper or launcher hook.
