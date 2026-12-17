@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.3.0](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.2.0...v2.3.0) (2026-12-17)
+
+
+### Features
+
+* **runtime:** embed the mapper daemon and editor in native launchers ([0b42751](https://github.com/afonsojramos/magic-mapper-webos/commit/0b427511fd695486fd7b1b2d267107e0e711906e))
+* **ui:** group button gestures and simplify remote navigation ([329711d](https://github.com/afonsojramos/magic-mapper-webos/commit/329711d6eb8d668d5d294d30d19ee1e4fe9dbbaa))
+
+
+### Bug Fixes
+
+* **runtime:** support Home shortcuts and show saved app defaults ([bcd787e](https://github.com/afonsojramos/magic-mapper-webos/commit/bcd787e8e34524fbfa1d38490d60b548f8520f73))
+* serve a direct Homebrew index for older webOS clients ([69a0e7e](https://github.com/afonsojramos/magic-mapper-webos/commit/69a0e7e885feb9a23d7783258457a50b44ba6f35))
+
 ## [2.2.0](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.1.0...v2.2.0) (2026-12-16)
 
 Assign separate actions to single, long and double presses. Use **App rules** to change what a
