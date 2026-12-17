@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.6.2](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.6.1...v2.6.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **runtime:** report Luna failures for mapped actions and app selection ([#43](https://github.com/afonsojramos/magic-mapper-webos/issues/43)) ([b0a6d15](https://github.com/afonsojramos/magic-mapper-webos/commit/b0a6d154a05e093be2609cdbdaa4675c538e6078))
+* **webos:** read multiline Luna replies and expose scoped diagnostics ([#44](https://github.com/afonsojramos/magic-mapper-webos/issues/44)) ([7c93fca](https://github.com/afonsojramos/magic-mapper-webos/commit/7c93fca617127cda88fc1497a682c0356fdd629e))
+
 ## [2.6.1](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.6.0...v2.6.1) (2026-12-17)
 
 
