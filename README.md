@@ -282,7 +282,7 @@ through a single Cargo dependency.
 
 ```toml
 [dependencies]
-magic-mapper-webos = "0.1"
+magic-mapper-webos = "1"
 ```
 
 Open `input::Devices` once for the selected sources. Feed key events to `core::Engine::key` and call
