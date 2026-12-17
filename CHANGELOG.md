@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.4.0](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.3.0...v2.4.0) (2026-12-17)
+
+
+### Features
+
+* **runtime:** share read-only mapper diagnostics in 1.1.0 ([d499c98](https://github.com/afonsojramos/magic-mapper-webos/commit/d499c98ba6c0e31d58ad1df9bd76ca0c2353f78c))
+* **ui:** group remote settings and preserve focus across menus ([879a6fd](https://github.com/afonsojramos/magic-mapper-webos/commit/879a6fd27d3aeead552c47b5607531820e8fa55e))
+* **ui:** show other mapper startup and session details ([aad279e](https://github.com/afonsojramos/magic-mapper-webos/commit/aad279eaa0d8b71fd85e5f8adee9fb21d3b097b3))
+
+
+### Bug Fixes
+
+* **release:** refresh pending PRs and retry from tagged commits ([0c34914](https://github.com/afonsojramos/magic-mapper-webos/commit/0c34914b9986dcb4d2451bf521aeb6ef4ef4faa0))
+* **release:** update appinfo.json in release pull requests ([09d8176](https://github.com/afonsojramos/magic-mapper-webos/commit/09d81763d842bf74db7972354ff55754c041075d))
+* **runtime:** preserve startup retries and refresh after refused removal ([b688f3e](https://github.com/afonsojramos/magic-mapper-webos/commit/b688f3e738ca2277a55c981f916e691f0adad071))
+* **runtime:** report unknown startup scripts and clear stale diagnostics ([526afeb](https://github.com/afonsojramos/magic-mapper-webos/commit/526afeb46237c13f6cd546096633b3b7f9bf7ec7))
+* **runtime:** wait for remote input at boot and confirm removal before cleanup ([4b3140c](https://github.com/afonsojramos/magic-mapper-webos/commit/4b3140ceb1eb2f903da4acd3c24a214a861cb30b))
+
 ## [2.3.0](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.2.0...v2.3.0) (2026-12-17)
 
 Open a mapped button to see its single, long and double press actions together. Press Right to
