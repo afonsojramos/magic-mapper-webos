@@ -99,7 +99,7 @@ struct Updates {
     state: Mutex<[Option<Value>; 2]>,
     skipped: AtomicUsize,
     button: Mutex<Option<(Source, u16, bool)>>,
-    action: Mutex<Option<(&'static str, bool)>>,
+    action: Mutex<Option<String>>,
 }
 
 impl Updates {
@@ -122,6 +122,17 @@ impl Updates {
         }
         ok
     }
+    // Keep a failure visible even when the next action in a sequence succeeds.
+    // Only the persistence thread touches the log, at most four times a second.
+    fn completed(&self, function: &'static str, result: std::result::Result<(), String>) {
+        let mut slot = self.action.lock().unwrap();
+        match result {
+            Err(reason) => *slot = Some(format!("Action {function} failed. {reason}")),
+            Ok(()) if slot.is_none() => *slot = Some(format!("Action {function} completed")),
+            Ok(()) => (),
+        }
+    }
+
     fn persist(&self, store: &Store, tv: &Tv) {
         let mut failed = false;
         let mut previous = 0;
@@ -149,9 +160,8 @@ impl Updates {
                     let mode = if pass { "unchanged" } else { "captured" };
                     log(store, &format!("{source:?} {code} {key} {mode}"));
                 }
-                if let Some((function, success)) = completed {
-                    let result = if success { "completed" } else { "failed" };
-                    log(store, &format!("Action {function} {result}"));
+                if let Some(message) = &completed {
+                    log(store, message);
                 }
                 if latest.is_some() || completed.is_some() {
                     next_log = Instant::now() + Duration::from_millis(250);
@@ -174,7 +184,6 @@ impl Updates {
 }
 
 fn actions(tv: &Tv, store: &Store, rx: mpsc::Receiver<Job>, updates: &Updates) {
-    let mut failed = false;
     while let Ok((queued, effect, _ticket)) = rx.recv() {
         if tv.cancelled() {
             break;
@@ -191,33 +200,27 @@ fn actions(tv: &Tv, store: &Store, rx: mpsc::Receiver<Job>, updates: &Updates) {
             }
             continue;
         }
-        let error = match effect {
+        match effect {
             Effect::Launch(actions) => {
-                let mut failed = false;
                 for action in actions {
                     if tv.cancelled() {
                         return;
                     }
-                    let success = execute(tv, &action).is_ok();
-                    *updates.action.lock().unwrap() = Some((action.function(), success));
-                    failed |= !success;
+                    let result = tv.diagnose(|tv| execute(tv, &action));
+                    updates.completed(action.function(), result);
                 }
-                failed
             }
-            Effect::LongPress(key) => toast(
-                tv,
-                &format!(
+            Effect::LongPress(key) => {
+                let message = format!(
                     "Long press disabled for {}",
                     name(key).unwrap_or("this button")
-                ),
-            )
-            .is_err(),
-            _ => false,
-        };
-        if error && !failed {
-            log(store, "An action failed. Check the target app or device.");
+                );
+                if let Err(reason) = tv.diagnose(|tv| toast(tv, &message)) {
+                    updates.completed("toast", Err(reason));
+                }
+            }
+            _ => (),
         }
-        failed = error;
     }
 }
 
@@ -592,7 +595,10 @@ pub fn run(store: &Store, boot: bool) -> Result<Value> {
     } else {
         Tv::detect(Default::default())?
     };
-    log(store, "Starting Magic Mapper");
+    log(
+        store,
+        &format!("Starting Magic Mapper on webOS {}", tv.major()),
+    );
     let result = serve(store, &socket, &tv, boot);
     let error = result.err().map(|e| e.to_string());
     log(store, error.as_deref().unwrap_or("Stopped Magic Mapper"));
@@ -692,5 +698,23 @@ fn boot_waits_only_for_missing_input_and_can_be_stopped() {
     assert_eq!(
         cancel.unwrap_err().to_string(),
         Error::Cancelled.to_string()
+    );
+}
+
+#[test]
+fn action_logs_coalesce_while_storage_is_busy() {
+    let updates = Updates::default();
+    for _ in 0..1000 {
+        updates.completed("screen_off", Err("Operation timed out".into()));
+        updates.completed("disabled", Ok(()));
+    }
+    assert_eq!(
+        updates.action.lock().unwrap().take().as_deref(),
+        Some("Action screen_off failed. Operation timed out")
+    );
+    updates.completed("screen_off", Ok(()));
+    assert_eq!(
+        updates.action.lock().unwrap().take().as_deref(),
+        Some("Action screen_off completed")
     );
 }
