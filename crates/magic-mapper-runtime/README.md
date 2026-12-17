@@ -65,7 +65,18 @@ Use [Runtime::mapper_diagnostics] for a read-only [diagnostics::Report] of Pytho
 startup scripts and LG Input Hook session markers. [Runtime::diagnostics] retains the original
 JSON response. A marker can outlive a process. A launcher that checks its own startup files
 can use [diagnostics::startup_mapper] and [diagnostics::python_running] independently.
-Always check current ownership and file identity before changing a startup script.
+Use [Runtime::startup_actions] to list available changes. Show the operation and
+filename, keep the digest on the trusted host and require explicit confirmation
+before calling [Runtime::change_startup]. Refresh after every change or error.
+An empty list means no safe operation is available. Use diagnostics separately
+to display unfamiliar files and session markers.
+
+The runtime checks the file again under the controller lock. It moves only known
+Python and LG Input Hook startup scripts to a private backup. A restore requires
+an intact backup, an unused destination and no active mapper or launcher hook.
+Changes to another mapper take effect after a full restart. Only the standalone
+controller can disable its own native hook and stop its daemon. Launchers remain
+responsible for their own startup files.
 
 [Runtime::test_action] executes the action on a TV even if you never save the mapping.
 In preview it only validates the action.

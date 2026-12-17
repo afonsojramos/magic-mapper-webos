@@ -860,3 +860,139 @@ fn edits_do_not_interrupt_a_pending_boot() {
     assert!(!p.0.join("settings.json").exists());
     drop(lock);
 }
+
+#[test]
+fn startup_changes_bind_confirmation_to_contents_and_ownership() {
+    use magic_mapper_runtime::{Runtime, recovery::Change};
+    use std::os::unix::fs::symlink;
+    let p = Preview::new("recovery");
+    let rt = Runtime::preview(p.0.clone(), env!("CARGO_BIN_EXE_mapperctl").into()).unwrap();
+    let hooks = p.0.join("init.d");
+    fs::create_dir(&hooks).unwrap();
+    let python = hooks.join("start_magic_mapper");
+    let body = "/usr/bin/python3 -u /home/root/magic_mapper.py";
+    fs::write(&python, body).unwrap();
+    let proposed = rt.startup_actions().pop().unwrap();
+    assert_eq!(proposed.change, Change::Disable);
+    fs::write(&python, format!("{body}\n# changed")).unwrap();
+    assert!(rt.change_startup(&proposed.digest).is_err());
+    assert!(python.exists());
+    fs::write(&python, body).unwrap();
+    let alias = p.0.join("alias");
+    fs::hard_link(&python, &alias).unwrap();
+    assert!(rt.startup_actions().is_empty());
+    fs::remove_file(&alias).unwrap();
+    let fresh = rt.startup_actions().pop().unwrap();
+    rt.change_startup(&fresh.digest).unwrap();
+    assert!(!python.exists());
+    assert!(rt.change_startup(&proposed.digest).is_err());
+    let restore = rt.startup_actions().pop().unwrap();
+    fs::write(p.0.join("daemon.lock"), "77-launcher").unwrap();
+    fs::write(hooks.join("77-launcher"), "launcher").unwrap();
+    assert!(rt.startup_actions().is_empty());
+    assert!(rt.change_startup(&restore.digest).is_err());
+    fs::remove_file(hooks.join("77-launcher")).unwrap();
+    assert_eq!(restore.change, Change::Restore);
+    symlink(&alias, &python).unwrap();
+    assert!(rt.change_startup(&restore.digest).is_err());
+    assert!(python.is_symlink());
+    fs::remove_file(&python).unwrap();
+    fs::write(&python, "foreign script").unwrap();
+    assert!(rt.change_startup(&restore.digest).is_err());
+    assert_eq!(fs::read_to_string(&python).unwrap(), "foreign script");
+    fs::remove_file(&python).unwrap();
+    rt.change_startup(&restore.digest).unwrap();
+    assert_eq!(fs::read_to_string(&python).unwrap(), body);
+    rt.change_startup(&rt.startup_actions()[0].digest).unwrap();
+    let backup = fs::read_dir(p.0.join("paused-startup"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(&backup, format!("{body}\n# altered")).unwrap();
+    assert!(rt.startup_actions().is_empty());
+    assert!(rt.change_startup(&restore.digest).is_err());
+    assert!(!python.exists());
+}
+
+#[test]
+fn startup_disable_preserves_mappings_and_allows_restore_only_after_stopping() {
+    let p = Preview::new("disable");
+    let hooks = p.0.join("init.d");
+    fs::create_dir(&hooks).unwrap();
+    let hook = hooks.join("inputhook");
+    let script = r#"output=$(luna-send -n 1 "luna://org.webosbrew.inputhook.service/start" '{}')"#;
+    fs::write(&hook, script).unwrap();
+    let status = || p.ok(&["status", "diagnostics"]);
+    assert_eq!(p.call(&["install", "diagnostics"])["ok"], false);
+    assert!(hook.exists());
+    let disable = status()["startupActions"][0]["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&["change-startup", &disable]);
+    let restore = status()["startupActions"][0]["digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&["install"]);
+    let config = json!({"red":"disabled"});
+    p.ok(&["configure", &encode(config.clone())]);
+    assert_eq!(p.call(&["change-startup", &restore])["ok"], false);
+    let actions = status()["startupActions"].clone();
+    assert_eq!(actions.as_array().unwrap().len(), 1);
+    let own = actions[0]["digest"].as_str().unwrap();
+    let result = p.ok(&["change-startup", own]);
+    assert_eq!(result["status"]["config"], config);
+    assert_eq!(result["status"]["installed"], false);
+    assert_eq!(result["status"]["active"], false);
+    p.ok(&["change-startup", &restore]);
+    assert_eq!(fs::read_to_string(hook).unwrap(), script);
+    assert_eq!(p.ok(&["install"])["status"]["config"], config);
+    p.ok(&["stop"]);
+    p.ok(&[
+        "change-startup",
+        status()["startupActions"][1]["digest"].as_str().unwrap(),
+    ]);
+    assert_eq!(status()["status"]["installed"], false);
+}
+
+#[test]
+fn startup_recovery_survives_invalid_state() {
+    for file in ["config.json", "settings.json"] {
+        let p = Preview::new(file);
+        p.ok(&["install"]);
+        fs::write(p.0.join(file), "{").unwrap();
+        let error = p.call(&["status"])["error"].clone();
+        assert!(error.is_string());
+        let reply = p.ok(&["status", "diagnostics"]);
+        assert_eq!(reply["statusError"], error);
+        assert!(reply["status"].is_null());
+        let result = p.ok(&[
+            "change-startup",
+            reply["startupActions"][0]["digest"].as_str().unwrap(),
+        ]);
+        assert_eq!(result["startupChanged"], "DisableMapper");
+        assert_eq!(result["statusError"], error);
+        assert!(!p.0.join("init.d/z-magic-mapper").exists());
+        assert_eq!(fs::read_to_string(p.0.join(file)).unwrap(), "{");
+    }
+}
+
+#[test]
+fn startup_custom_native_hook_survives_controller_operations() {
+    let p = Preview::new("custom-native");
+    p.ok(&["install"]);
+    p.ok(&["stop"]);
+    let hook = p.0.join("init.d/z-magic-mapper");
+    let script = fs::read_to_string(&hook).unwrap() + "echo custom\n";
+    fs::write(&hook, &script).unwrap();
+    let reply = p.ok(&["status", "diagnostics"]);
+    assert_eq!(reply["status"]["installed"], false);
+    assert_eq!(reply["startupActions"], json!([]));
+    p.ok(&["start"]);
+    assert_eq!(p.call(&["install"])["ok"], false);
+    p.ok(&["uninstall"]);
+    assert_eq!(fs::read_to_string(hook).unwrap(), script);
+}

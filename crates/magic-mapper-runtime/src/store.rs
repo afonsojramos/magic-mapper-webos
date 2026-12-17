@@ -208,25 +208,12 @@ impl Store {
         }))
     }
 
-    fn owned_mapper_hook(&self, script: &str) -> bool {
-        // Both the original Python hook and the native hook set APP_DIR.
-        let app = format!("APP_DIR=/media/developer/apps/usr/palm/applications/{ID}");
-        script.lines().any(|line| line == app)
-            && script.lines().any(|line| {
-                !line.trim_start().starts_with('#')
-                    && (line.contains(r#""$APP_DIR/runtime/mapperctl.py" start"#)
-                        || line.contains(r#""$APP_DIR/runtime/mapperctl.sh" start"#))
-            })
-    }
     fn inspect_hook(&self, name: &str) -> Result<Hook> {
         let Some(script) = self.hook_script(name)? else {
             return Ok(Hook::Missing);
         };
-        let owned = if name == "start_magic_mapper" {
-            crate::diagnostics::startup_mapper(name, &script).is_some()
-        } else {
-            self.owned_mapper_hook(&script)
-        };
+        let owned = (name == HOOK && script == Self::native_startup())
+            || crate::diagnostics::startup_mapper(name, &script).is_some();
         Ok(if owned { Hook::Owned } else { Hook::Foreign })
     }
 

@@ -30,7 +30,7 @@ fn signal(store: &Store, command: &str) -> io::Result<()> {
 
 // Socket delivery is neither proof of readiness nor proof of shutdown.
 // In particular a full datagram queue must never authorize cleanup.
-fn active(store: &Store) -> Result<bool> {
+pub(crate) fn active(store: &Store) -> Result<bool> {
     let Some(lock) = store.daemon_lock()? else {
         return Ok(false);
     };
@@ -46,7 +46,7 @@ fn active(store: &Store) -> Result<bool> {
 
 // Check under the same controller transaction that stops or edits the mapper.
 // The status file can lag behind a failed disk write, so use the daemon lock.
-fn check_owner(store: &Store, cmd: &str) -> Result<()> {
+pub(crate) fn check_owner(store: &Store, cmd: &str) -> Result<()> {
     let owner = store.last_host()?;
     if owner != store.host_hook
         && (active(store)?
@@ -105,7 +105,7 @@ fn spawn(store: &Store, cmd: &str) -> Result<std::process::Child> {
     Ok(child.spawn()?)
 }
 
-fn stop(store: &Store) -> Result<bool> {
+pub(crate) fn stop(store: &Store) -> Result<bool> {
     let previous = store.host_hook.is_none() && crate::legacy::stop(store, false)?;
     if !active(store)? {
         return Ok(previous);
@@ -390,6 +390,15 @@ impl Drop for Transaction {
     }
 }
 
+// A broken configuration must not block startup recovery or turn a
+// completed startup change into a reported failure.
+fn recovery_status(store: &Store) -> Value {
+    match status(store) {
+        Ok(state) => json!({"status":state}),
+        Err(error) => json!({"status":null,"statusError":error.to_string()}),
+    }
+}
+
 pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
     let mut reply = json!({});
     if cmd == "apps" {
@@ -420,6 +429,9 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
         }
         return Ok(json!({"log":String::from_utf8_lossy(&bytes)}));
     }
+    if cmd == "status" && value == Some("diagnostics") {
+        return Ok(recovery_status(store));
+    }
     if cmd == "status" {
         return Ok(json!({"status":status(store)?}));
     }
@@ -428,6 +440,12 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
     lock.try_lock()
         .map_err(|_| "Another Magic Mapper operation is in progress")?;
     let _transaction = Transaction(lock);
+    if cmd == "change-startup" {
+        let changed = crate::recovery::apply(store, value.ok_or("Missing startup confirmation")?)?;
+        let mut result = recovery_status(store);
+        result["startupChanged"] = json!(changed);
+        return Ok(result);
+    }
     check_owner(store, cmd)?;
     match cmd {
         "export" => {
@@ -449,6 +467,14 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
                 );
             }
             store.check_hook()?;
+            if value == Some("diagnostics")
+                && (store.owns_legacy_hook()?
+                    || store.hook_script("inputhook")?.is_some_and(|s| {
+                        crate::diagnostics::startup_mapper("inputhook", &s).is_some()
+                    }))
+            {
+                return Err("Disable the other mapper in Startup and conflicts first.".into());
+            }
             let migrate = !store.path(CONFIG).try_exists()? && store.legacy.is_file();
             if migrate {
                 let mut legacy = read(&store.legacy)?;
