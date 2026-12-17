@@ -7,7 +7,7 @@ use std::{
     path::Path,
     process::Command,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -17,6 +17,7 @@ use std::{
 #[derive(Clone)]
 pub struct Tv {
     major: u32,
+    trace: Option<Arc<Mutex<Option<LunaCall>>>>,
     stop: Arc<AtomicBool>,
     resolving: Arc<AtomicBool>,
 }
@@ -34,30 +35,96 @@ pub fn luna_args(major: u32, endpoint: &str, payload: &Value) -> [String; 4] {
     ]
 }
 
-pub fn luna_reply(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<Value> {
-    for stream in [stderr, stdout] {
-        for line in stream.rsplit(|b| *b == b'\n') {
-            if let Some(start) = line.iter().position(|b| *b == b'{')
-                && let Ok(v) = serde_json::from_slice::<Value>(&line[start..])
-            {
-                if v["returnValue"] == false {
-                    return Err(Error::Rejected);
-                }
-                return Ok(v);
+// A formatted reply can contain standalone JSON objects on inner lines.
+// Parse from the outer brace so a nested success cannot mask a rejection.
+fn response(mut stream: &[u8]) -> Option<Value> {
+    let mut last = None;
+    while let Some(start) = stream.iter().position(|b| *b == b'{') {
+        stream = &stream[start..];
+        let mut replies = serde_json::Deserializer::from_slice(stream).into_iter::<Value>();
+        let value = match replies.next()? {
+            Ok(value) => {
+                stream = &stream[replies.byte_offset()..];
+                Some(value)
             }
+            Err(error) if error.is_eof() => return None,
+            Err(_) => None,
+        };
+        let end = stream
+            .iter()
+            .position(|b| *b == b'\n')
+            .unwrap_or(stream.len());
+        if stream[..end].iter().all(u8::is_ascii_whitespace) && value.is_some() {
+            last = value;
         }
+        stream = &stream[end..];
     }
-    Err(if success {
-        Error::InvalidResponse
-    } else {
-        Error::Rejected
-    })
+    last
+}
+
+fn parse_reply(success: bool, stdout: &[u8], stderr: &[u8]) -> (Result<Value>, Option<i64>) {
+    if let Some(v) = response(stderr).or_else(|| response(stdout)) {
+        if v["returnValue"] == false {
+            return (
+                Err(Error::Rejected),
+                v["errorCode"]
+                    .as_i64()
+                    .or_else(|| v["errorCode"].as_str()?.parse().ok()),
+            );
+        }
+        return (Ok(v), None);
+    }
+    (
+        Err(if success {
+            Error::InvalidResponse
+        } else {
+            Error::Rejected
+        }),
+        None,
+    )
+}
+
+pub fn luna_reply(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<Value> {
+    parse_reply(success, stdout, stderr).0
+}
+
+struct LunaCall {
+    endpoint: &'static str,
+    sizes: Option<(bool, usize, usize)>,
+    code: Option<i64>,
+}
+
+impl LunaCall {
+    fn describe(&self, major: u32, error: Error) -> String {
+        use std::fmt::Write;
+        let mode = if major >= 10 { "-t" } else { "-n" };
+        let method = self.endpoint;
+        let method = if method.len() <= 80
+            && method
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"./_-".contains(&b))
+        {
+            method
+        } else {
+            "unknown method"
+        };
+        let mut text = format!("{error} (webOS {major}, {mode} 1, {method}");
+        if let Some(code) = self.code {
+            let _ = write!(text, ", errorCode={code}");
+        }
+        if let Some((ok, out, err)) = self.sizes {
+            let _ = write!(text, ", exit_ok={ok}, stdout={out}B, stderr={err}B");
+        }
+        text.push(')');
+        text
+    }
 }
 
 impl Tv {
     pub fn new(major: u32, stop: Arc<AtomicBool>) -> Self {
         Self {
             major,
+            trace: None,
             stop,
             resolving: Default::default(),
         }
@@ -70,11 +137,50 @@ impl Tv {
             .ok_or(Error::InvalidResponse)?;
         Ok(Self::new(major, stop))
     }
-    fn query(&self, endpoint: &str, payload: &Value, budget: Duration) -> Result<Value> {
+    /// Run one operation with isolated diagnostics. Use fixed service methods.
+    /// On failure, include the last Luna call without payloads or service text.
+    pub fn diagnose<T>(
+        &self,
+        operation: impl FnOnce(&Self) -> Result<T>,
+    ) -> std::result::Result<T, String> {
+        let trace = Arc::new(Mutex::new(None));
+        let tv = Self {
+            trace: Some(trace.clone()),
+            ..self.clone()
+        };
+        operation(&tv).map_err(|error| match trace.lock().unwrap().take() {
+            Some(call) if error != Error::Cancelled => call.describe(self.major, error),
+            _ => error.to_string(),
+        })
+    }
+
+    fn query(&self, endpoint: &'static str, payload: &Value, budget: Duration) -> Result<Value> {
         let mut cmd = Command::new("/usr/bin/luna-send");
         cmd.args(luna_args(self.major, endpoint, payload));
-        let out = process::run(&mut cmd, &[], budget, &self.stop)?;
-        luna_reply(out.success, &out.stdout, &out.stderr)
+        self.finish_query(endpoint, process::run(&mut cmd, &[], budget, &self.stop))
+    }
+
+    fn finish_query(
+        &self,
+        endpoint: &'static str,
+        output: Result<process::Output>,
+    ) -> Result<Value> {
+        let sizes = output
+            .as_ref()
+            .ok()
+            .map(|o| (o.success, o.stdout.len(), o.stderr.len()));
+        let (result, code) = match output {
+            Ok(out) => parse_reply(out.success, &out.stdout, &out.stderr),
+            Err(error) => (Err(error), None),
+        };
+        if let Some(trace) = &self.trace {
+            *trace.lock().unwrap() = Some(LunaCall {
+                endpoint,
+                sizes,
+                code,
+            });
+        }
+        result
     }
 
     pub fn foreground(&self) -> Result<String> {
@@ -307,4 +413,66 @@ fn reads_timing_replies_and_regular_luna_responses() {
     );
     assert_eq!(luna_args(10, "x", &Value::Null)[0], "-t");
     assert_eq!(luna_args(9, "x", &Value::Null)[0], "-n");
+}
+
+#[test]
+fn multiline_reply_uses_the_outer_result() {
+    assert_eq!(
+        luna_reply(
+            true,
+            b"",
+            b"log {}\ntimingServiceResponse {\"returnValue\":false}\nTiming: 5"
+        ),
+        Err(Error::Rejected)
+    );
+    let reply = br#"{
+        "returnValue": false,
+        "details": {"returnValue":true}
+    }"#;
+    assert_eq!(luna_reply(true, reply, b""), Err(Error::Rejected));
+    let apps = b"{\n  \"apps\": [\n    {\"title\":\"sample\"}\n  ]\n}\n";
+    assert_eq!(
+        luna_reply(true, apps, b"").unwrap()["apps"][0]["title"],
+        "sample"
+    );
+}
+
+#[test]
+fn diagnostics_are_scoped_and_exclude_service_text() {
+    let tv = Tv::new(4, Default::default());
+    let run = |stdout: &[u8]| {
+        tv.diagnose(|t| {
+            t.finish_query(
+                "service/method",
+                Ok(process::Output {
+                    stdout: stdout.to_vec(),
+                    stderr: b"private stderr".to_vec(),
+                    success: true,
+                }),
+            )
+        })
+    };
+    let reason = run(br#"{"returnValue":false,"errorText":"private payload","errorCode":"-3"}"#)
+        .unwrap_err();
+    assert!(reason.contains("webOS 4, -n 1, service/method, errorCode=-3"));
+    assert!(!reason.contains("private"));
+    assert!(run(br#"{"returnValue":true}"#).is_ok());
+    let malformed = run(b"private").unwrap_err();
+    assert!(malformed.contains("stdout=7B, stderr=14B"));
+    assert!(!malformed.contains("errorCode"));
+    for error in [
+        Error::Cancelled,
+        Error::Deadline,
+        Error::Io(std::io::ErrorKind::ConnectionRefused),
+    ] {
+        let reason = tv
+            .diagnose(|t| t.finish_query("service/method", Err(error)))
+            .unwrap_err();
+        assert_eq!(reason.contains("service/method"), error != Error::Cancelled);
+        assert!(reason.starts_with(&error.to_string()));
+    }
+    assert_eq!(
+        tv.diagnose::<()>(|_| Err(Error::Missing)),
+        Err(Error::Missing.to_string())
+    );
 }
