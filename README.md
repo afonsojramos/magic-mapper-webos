@@ -335,9 +335,10 @@ process and hook flags through `mapperctl diagnose`.
 ### Using the mapper from a launcher
 
 In [Luma](https://github.com/ecklf/lg-luma) builds with the built-in mapper, open
-**Settings → Remote** on the TV or **Remote** in paired settings. Back up your mappings
+**Settings → Remote** on the TV or a paired device. Back up your mappings
 before uninstalling the standalone app to switch to Luma. Choose **Set up mapper**.
-Once it runs, choose **Open Luma with** to assign a shortcut or **Add button** to map a key.
+Once it runs, choose **Open Luma with** to assign a shortcut or **Map Button** to map a key.
+When the capture dialog appears, press the button you want to change.
 To switch back, stop the built-in mapper under **Remote → Settings** first.
 
 Earlier Luma builds list **Open Luma with** under **System**.
