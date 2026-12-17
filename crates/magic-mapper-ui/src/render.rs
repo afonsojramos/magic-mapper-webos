@@ -1,4 +1,4 @@
-use crate::model::{HOME_ROWS, Model, Op, PANEL_ROWS, Request, text};
+use crate::model::{HOME_ROWS, Model, Op, Request, text};
 use fontdue::{Font, Metrics};
 use sdl2::{
     pixels::{Color, PixelFormatEnum},
@@ -296,17 +296,21 @@ impl<'a> Display<'a> {
         self.sliders(1784, 84, if hot { DARK } else { WHITE })?;
         self.line("Remote buttons", (96, 209), 1300, 52, true, WHITE)?;
         let count = model.main.len() - 2;
-        self.line(
-            &format!(
-                "{count} button{} changed",
-                if count == 1 { "" } else { "s" }
-            ),
-            (96, 246),
-            920,
-            19,
-            false,
-            MUTE,
-        )?;
+        if let Some(warning) = model.mapper_warning() {
+            self.line(warning, (96, 246), 1400, 19, true, LIME)?;
+        } else {
+            self.line(
+                &format!(
+                    "{count} button{} changed",
+                    if count == 1 { "" } else { "s" }
+                ),
+                (96, 246),
+                920,
+                19,
+                false,
+                MUTE,
+            )?;
+        }
         let primary = Rect::new(1560, 174, 264, 68);
         self.button(1, primary, model.focus == 1, WHITE)?;
         let title = if model.status.is_null() && model.busy {
@@ -419,7 +423,7 @@ impl<'a> Display<'a> {
         } else {
             286
         };
-        for (i, row) in p.rows.iter().enumerate().skip(start).take(PANEL_ROWS) {
+        for (i, row) in p.rows.iter().enumerate().skip(start).take(p.visible_rows()) {
             if settings
                 && (i == 0
                     || matches!(
@@ -440,7 +444,7 @@ impl<'a> Display<'a> {
             let focus = i == p.focus;
             let fg = if focus { DARK } else { WHITE };
             let sub = if focus { LINE } else { MUTE };
-            let rect = Rect::new(1264, y, 592, if settings { 84 } else { 88 });
+            let rect = Rect::new(1264, y, 592, if settings { 74 } else { 88 });
             self.button(i, rect, focus, PANEL)?;
             self.line(
                 &row.title,
@@ -450,7 +454,7 @@ impl<'a> Display<'a> {
                         52
                     } else {
                         32
-                    },
+                    } - if settings { 5 } else { 0 },
                 ),
                 ROW_TITLE_WIDTH,
                 ROW_TITLE_SIZE,
@@ -468,7 +472,14 @@ impl<'a> Display<'a> {
                     sub,
                 )?;
             } else {
-                self.wrapped(&row.detail, (1282, y + 57), 516, 16, 2, sub)?;
+                self.wrapped(
+                    &row.detail,
+                    (1282, y + if settings { 54 } else { 57 }),
+                    516,
+                    16,
+                    if settings { 1 } else { 2 },
+                    sub,
+                )?;
             }
             if row.opens_menu() {
                 self.line("›", (1812, y + 52), 32, 26, false, sub)?;
@@ -486,7 +497,7 @@ impl<'a> Display<'a> {
             false,
             MUTE,
         )?;
-        if p.rows.len() > PANEL_ROWS {
+        if p.rows.len() > p.visible_rows() {
             self.line(
                 &format!("{} / {}", p.focus + 1, p.rows.len()),
                 (1732, 997),

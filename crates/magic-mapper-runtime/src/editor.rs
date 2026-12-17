@@ -2,6 +2,7 @@
 //! dispatches [Request] on a worker and calls [Model::complete] on the UI thread.
 //! Keep raw status and field values private. They may contain webhook credentials.
 mod backup;
+mod conflicts;
 mod rules;
 #[cfg(test)]
 mod rules_tests;
@@ -254,6 +255,7 @@ impl DiscoveryPrompt {
 }
 
 pub struct Panel {
+    settings: bool,
     scope: Option<Scope>,
     requires_webhook_id: bool,
     pub eyebrow: String,
@@ -264,9 +266,15 @@ pub struct Panel {
     pub focus: usize,
 }
 impl Panel {
+    /// Settings uses compact rows so all groups fit without scrolling.
+    pub fn visible_rows(&self) -> usize {
+        if self.settings { 8 } else { PANEL_ROWS }
+    }
+
     fn new(eyebrow: &str, title: &str, hint: &str, rows: Vec<Row>) -> Self {
         Self {
             scope: None,
+            settings: false,
             requires_webhook_id: false,
             eyebrow: eyebrow.to_uppercase(),
             title: title.to_owned(),
@@ -347,6 +355,7 @@ pub struct Model {
     pub next: Option<Request>,
     source: String,
     pending_target: Option<String>,
+    diagnostics: Option<crate::diagnostics::Report>,
     piccap: bool,
     function: String,
     inputs: Value,
@@ -395,6 +404,7 @@ impl Model {
             next: Some(Request::Status),
             source: String::new(),
             pending_target: None,
+            diagnostics: None,
             piccap: false,
             function: String::new(),
             inputs: json!({}),
@@ -445,7 +455,7 @@ impl Model {
     pub fn select(&mut self, index: usize) {
         if let Some(panel) = self.panels.last_mut() {
             panel.focus = index.min(panel.rows.len().saturating_sub(1));
-            panel.start = scroll_start(panel.start, panel.focus, PANEL_ROWS);
+            panel.start = scroll_start(panel.start, panel.focus, panel.visible_rows());
         } else {
             self.select_home(index);
         }
@@ -516,6 +526,11 @@ impl Model {
             }
             Ok(r) => r,
         };
+        if !self.launcher
+            && let Some(data) = reply.get("mapperDiagnostics")
+        {
+            self.diagnostics = serde_json::from_value(data.clone()).ok();
+        }
         if !matches!(&request, Request::Test(_))
             && let Some(status) = reply.get("status")
         {
@@ -523,7 +538,12 @@ impl Model {
             self.rebuild();
         }
         match request {
-            Request::Status => self.piccap = reply["piccap"] == true,
+            Request::Status => {
+                self.piccap = reply["piccap"] == true;
+                if !self.launcher && self.panels.first().is_some_and(|p| p.settings) {
+                    self.show_diagnostics();
+                }
+            }
             Request::Discover { target } => {
                 let key = text(&reply["button"]);
                 let Some(number) = code(key).filter(|n| reply["code"] == *n) else {
@@ -670,7 +690,7 @@ impl Model {
         let logs = Row::new("View recent log", "", Op::Request(Request::Logs));
         let uninstall = Row::new("Uninstall Magic Mapper", "", Op::Uninstall);
         let done = Row::new("Done", "", Op::Close);
-        let rows = if !self.installed() {
+        let mut rows = if !self.installed() {
             vec![
                 Row::new(
                     "Set up mapper",
@@ -729,7 +749,10 @@ impl Model {
                 vec![pointer, ir_input, buttons, toggle, backup, logs, uninstall]
             }
         };
-        self.panels.push(Panel::new(
+        if !self.launcher {
+            rows.insert(rows.len() - 1, self.diagnostics_row());
+        }
+        let mut panel = Panel::new(
             "Magic Mapper",
             "Settings",
             if self.launcher {
@@ -738,7 +761,9 @@ impl Model {
                 ""
             },
             rows,
-        ));
+        );
+        panel.settings = !self.launcher;
+        self.panels.push(panel);
     }
     fn action_choices(&mut self, scope: Scope, extras: bool) {
         let mut rows: Vec<_> = list(&catalog()["categories"])
@@ -1188,7 +1213,7 @@ mod tests {
         let mut m = model(json!({}));
         m.select(0);
         m.move_focus(1, 0);
-        assert!(m.rows().len() <= PANEL_ROWS);
+        assert!(m.rows().len() <= m.panels[0].visible_rows());
         for (i, title) in [
             "Magic Remote pointer",
             "IR remote input",
@@ -1196,6 +1221,7 @@ mod tests {
             "Stop mapper",
             "Backup and restore",
             "View recent log",
+            "Check for other mappers",
             "Uninstall Magic Mapper",
         ]
         .iter()
@@ -1204,12 +1230,20 @@ mod tests {
             assert_eq!(m.rows()[i].title, *title);
             m.select(i);
             m.move_focus(1, 0);
+            if i == 6 {
+                let request = m.next.take().unwrap();
+                assert!(matches!(request, Request::Status));
+                m.complete(
+                    request,
+                    Ok(json!({"mapperDiagnostics":crate::diagnostics::Report::default()})),
+                );
+            }
             if i == 5 {
                 let request = m.next.take().unwrap();
                 assert!(matches!(request, Request::Logs));
                 m.complete(request, Ok(json!({"log":""})));
             }
-            if matches!(i, 2 | 4 | 5 | 6) {
+            if matches!(i, 2 | 4..=7) {
                 assert_eq!(m.panels.len(), 2);
                 m.move_focus(-1, 0);
             } else {
