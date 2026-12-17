@@ -2,12 +2,15 @@
 
 ## [2.3.0](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.2.0...v2.3.0) (2026-12-17)
 
+Open a mapped button to see its single, long and double press actions together. Press Right to
+open a menu and Left to go back. When copying another button, press OK to start listening for
+the target. In **Settings**, toggle the Magic Remote pointer directly and see backup results
+on the export or import button.
 
 ### Features
 
 * **runtime:** embed the mapper daemon and editor in native launchers ([0b42751](https://github.com/afonsojramos/magic-mapper-webos/commit/0b427511fd695486fd7b1b2d267107e0e711906e))
 * **ui:** group button gestures and simplify remote navigation ([329711d](https://github.com/afonsojramos/magic-mapper-webos/commit/329711d6eb8d668d5d294d30d19ee1e4fe9dbbaa))
-
 
 ### Bug Fixes
 
