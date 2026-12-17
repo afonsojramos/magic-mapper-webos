@@ -326,8 +326,9 @@ A marker can outlive a process. This check leaves other mappers untouched.
 
 ### Using the mapper from a launcher
 
-In Luma, open **Settings → Remote → Open Luma with** to assign a shortcut, or choose
-**Button Mapper** in the same section to edit mappings. On paired devices, open **Remote**.
+In Luma, open **Settings → Remote** on the TV or **Remote** in paired settings to edit
+mappings directly. Choose **Open Luma with** to assign a shortcut, or open **Remote → Settings**
+to manage the mapper.
 Earlier builds list **Open Luma with** under **System**.
 
 `mapperctl luma-shortcut status` reports the assigned button. Pass `home`, a color button or
