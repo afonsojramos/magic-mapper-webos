@@ -2,6 +2,7 @@
 
 mod controller;
 mod daemon;
+pub mod diagnostics;
 pub mod editor;
 mod foreground;
 mod legacy;
@@ -73,6 +74,11 @@ impl Runtime {
     /// Check known competing mappers without stopping services or modifying hooks.
     pub fn diagnostics(&self) -> Result<Value> {
         legacy::diagnostics(&self.0)
+    }
+
+    /// Inspect startup files and session evidence separately, without taking ownership.
+    pub fn mapper_diagnostics(&self) -> Result<diagnostics::Report> {
+        diagnostics::inspect(&self.0)
     }
 
     pub fn status(&self) -> Result<Value> {
@@ -182,7 +188,13 @@ pub fn run_controller(preview: Option<PathBuf>, cmd: &str, value: Option<&str>) 
     if cmd == "daemon" {
         return daemon::run(&store);
     }
-    controller::handle(&store, cmd, value)
+    let mut reply = controller::handle(&store, cmd, value)?;
+    // Only the standalone editor requests a scan. Keep ordinary status polling
+    // cheap, and never turn a completed operation into a failure if a scan fails.
+    if value == Some("diagnostics") && matches!(cmd, "status" | "install" | "start" | "stop") {
+        reply["mapperDiagnostics"] = json!(diagnostics::inspect(&store).ok());
+    }
+    Ok(reply)
 }
 
 #[cfg(all(test, not(target_arch = "arm")))]

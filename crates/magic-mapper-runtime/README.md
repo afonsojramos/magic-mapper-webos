@@ -61,8 +61,12 @@ The controller owns the daemon process and its signal handlers. Only call [run_c
 dedicated process. Expose a narrow set of typed operations to clients. Never pass arbitrary
 user input to the controller command dispatcher.
 
-Use [Runtime::diagnostics] to distinguish running Python processes from startup hooks and
-the LG Input Hook session marker. A file alone does not prove that a mapper owns the remote.
+Use [Runtime::mapper_diagnostics] for a read-only [diagnostics::Report] of Python processes,
+startup scripts and LG Input Hook session markers. [Runtime::diagnostics] retains the original
+JSON response. A marker can outlive a process. A launcher that checks its own startup files
+can use [diagnostics::startup_mapper] and [diagnostics::python_running] independently.
+Always check current ownership and file identity before changing a startup script.
+
 [Runtime::test_action] executes the action on a TV even if you never save the mapping.
 In preview it only validates the action.
 

@@ -32,7 +32,7 @@ fn matches(cmd: &[u8], upstream: bool) -> bool {
     }
 }
 
-fn supervisor(cmd: &[u8], hook: &std::path::Path) -> bool {
+pub(crate) fn supervisor(cmd: &[u8], hook: &std::path::Path) -> bool {
     let mut args = cmd.strip_suffix(&[0]).unwrap_or(cmd).split(|&b| b == 0);
     matches!(
         args.next(),

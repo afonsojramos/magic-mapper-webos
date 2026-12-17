@@ -782,3 +782,39 @@ fn embedded_rejects_input_hook_and_special_locks() {
     assert!(runtime.stop().is_err());
     fs::remove_file(lock).unwrap();
 }
+
+#[test]
+fn shared_diagnostics_preserve_hooks_and_distinguish_stale_session_markers() {
+    let p = Preview::new("conflict-report");
+    let runtime =
+        magic_mapper_runtime::Runtime::preview(p.0.clone(), env!("CARGO_BIN_EXE_mapperctl").into())
+            .unwrap();
+    let hooks = p.0.join("init.d");
+    fs::create_dir_all(&hooks).unwrap();
+    assert!(!runtime.mapper_diagnostics().unwrap().detected());
+    let marker = p.0.join("inputhook");
+    fs::write(&marker, "session").unwrap();
+    let report = runtime.mapper_diagnostics().unwrap();
+    assert!(report.input_hook_marker && !report.input_hook_startup && !report.python_running);
+    let input = hooks.join("inputhook");
+    let body = r#"output=$(luna-send -n 1 "luna://org.webosbrew.inputhook.service/start" '{}')"#;
+    fs::write(&input, body).unwrap();
+    fs::write(
+        hooks.join("start_magic_mapper"),
+        "/usr/bin/python3 -u /home/root/magic_mapper.py",
+    )
+    .unwrap();
+    let report = runtime.mapper_diagnostics().unwrap();
+    assert!(report.input_hook_startup && report.python_startup);
+    assert_eq!(
+        p.ok(&["status", "diagnostics"])["mapperDiagnostics"],
+        json!(report)
+    );
+    assert_eq!(fs::read_to_string(&input).unwrap(), body);
+    fs::remove_file(&input).unwrap();
+    std::os::unix::fs::symlink(&marker, &input).unwrap();
+    let report = runtime.mapper_diagnostics().unwrap();
+    assert!(report.unknown_startup && !report.input_hook_startup);
+    assert!(input.is_symlink());
+    assert_eq!(fs::read_to_string(marker).unwrap(), "session");
+}
