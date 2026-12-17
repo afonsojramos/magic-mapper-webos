@@ -320,16 +320,27 @@ The mapper listens to Bluetooth and optionally IR. It forwards unmapped events t
 press, repeat, release and synchronization events. On internal webOS 10 and later it selects the
 output device that preserves Back behavior. It checks the current app on conditional key presses.
 In **Settings**, choose **View recent log** under **Mapper** to see sampled key codes, input
-sources and action results. Run
-`mapperctl diagnose` to check Python processes, LG Input Hook markers and Luma's startup hook.
-A marker can outlive a process. This check leaves other mappers untouched.
+sources and action results.
+
+### Check for other mappers
+
+Magic Mapper checks for other mappers when it opens. Under **Settings**, choose
+**Check for other mappers** to see startup scripts, Python processes and LG Input Hook
+session markers. After you resolve a conflict, choose **Check again**. A session marker
+can outlast the app. A full TV restart clears the session, while standby keeps it alive.
+
+Checks leave other apps and scripts unchanged. The controller also exposes the original
+process and hook flags through `mapperctl diagnose`.
 
 ### Using the mapper from a launcher
 
-In Luma, open **Settings → Remote** on the TV or **Remote** in paired settings to edit
-mappings directly. Choose **Open Luma with** to assign a shortcut, or open **Remote → Settings**
-to manage the mapper.
-Earlier builds list **Open Luma with** under **System**.
+In [Luma](https://github.com/ecklf/lg-luma) builds with the built-in mapper, open
+**Settings → Remote** on the TV or **Remote** in paired settings. Back up your mappings
+before uninstalling the standalone app to switch to Luma. Choose **Set up mapper**.
+Once it runs, choose **Open Luma with** to assign a shortcut or **Add button** to map a key.
+To switch back, stop the built-in mapper under **Remote → Settings** first.
+
+Earlier Luma builds list **Open Luma with** under **System**.
 
 `mapperctl luma-shortcut status` reports the assigned button. Pass `home`, a color button or
 a supported app button to move the shortcut, or `off` to remove it. The controller returns

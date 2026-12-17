@@ -90,14 +90,14 @@ fn request(dir: &std::path::Path, r: &Request) -> Reply {
     };
     match r {
         Request::Status => {
-            let mut state = call("status", "")?;
+            let mut state = call("status", "diagnostics")?;
             state["piccap"] =
                 json!(call("capabilities", "").is_ok_and(|v| v["capabilities"]["piccap"] == true));
             Ok(state)
         }
-        Request::Install => call("install", ""),
-        Request::Start => call("start", ""),
-        Request::Stop => call("stop", ""),
+        Request::Install => call("install", "diagnostics"),
+        Request::Start => call("start", "diagnostics"),
+        Request::Stop => call("stop", "diagnostics"),
         Request::Test(v) => call("test-action", &encoded(v)),
         Request::Export => call("export", ""),
         Request::Import(digest) => call("import", digest),

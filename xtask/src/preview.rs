@@ -65,6 +65,32 @@ impl Preview<'_> {
     fn exercise(&self) -> Result<()> {
         fs::create_dir_all(CAPTURES)?;
         let capture = |name: &str| format!("capture={CAPTURES}/{name}.bmp");
+        let hooks = self.0.join("init.d");
+        fs::create_dir_all(&hooks)?;
+        let fixtures = [
+            (
+                hooks.join("start_magic_mapper"),
+                "/usr/bin/python3 -u /home/root/magic_mapper.py",
+            ),
+            (hooks.join("66-luma-shortcut"), "fixture"),
+            (self.0.join("inputhook"), "fixture"),
+        ];
+        for (file, body) in &fixtures {
+            fs::write(file, body)?;
+        }
+        self.ui(&[
+            &capture("conflict-home"),
+            "up,right,down,down,right,expect=Other mappers,ok,expect=Other mappers",
+            &capture("conflicts"),
+            "left,left",
+            HOME,
+        ])?;
+        for (file, body) in fixtures {
+            if fs::read_to_string(&file)? != body {
+                return Err("Diagnostics changed a fixture".into());
+            }
+            fs::remove_file(file)?;
+        }
         fs::write(
             self.0.join("legacy.json"),
             serde_json::to_vec(&json!({
@@ -78,8 +104,8 @@ impl Preview<'_> {
             &capture("setup"),
             "ok,expect=Settings",
             &capture("settings"),
-            "click=1300:830,expect=Settings,click=1300:900,expect=Uninstall Magic Mapper?",
-            "left,up,right,expect=What the mapper sees,left,left",
+            "click=1300:840,expect=Settings,click=1300:900,expect=Uninstall Magic Mapper?",
+            "left,up,right,expect=Other mappers,left,up,right,expect=What the mapper sees,left,left",
             HOME,
         ])?;
         let state = self.status()?;
@@ -125,7 +151,7 @@ impl Preview<'_> {
         self.ui(&[
             "click=1790:84,expect=Settings,down,ok,up,right,ok,expect=Settings",
             "ok,expect=Settings,down,down,down,down,down,right,expect=What the mapper sees",
-            "back,down,ok,expect=Uninstall Magic Mapper?,back,back",
+            "back,down,down,ok,expect=Uninstall Magic Mapper?,back,back",
             HOME,
         ])?;
         let state = self.status()?;
@@ -243,7 +269,7 @@ impl Preview<'_> {
             HOME,
         ])?;
         check("import snapshot", &self.status()?["config"], original)?;
-        self.ui(&["up,ok,down,down,down,down,down,down,ok,down,ok"])?;
+        self.ui(&["up,ok,down,down,down,down,down,down,down,ok,down,ok"])?;
         let state = self.status()?;
         check("uninstall", &state["installed"], false)?;
         check("clear mappings", &state["config"], json!({}))?;
