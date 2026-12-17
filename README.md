@@ -477,7 +477,8 @@ feed unchanged.
 To retry a failed publish, rerun the failed GitHub Actions jobs. For a manual check,
 run **Actions → Publish Rust crate** on `main` with the crate and its exact version.
 The workflow only publishes a manual run if you select **Publish to crates.io after
-verification**. Check crates.io first to avoid uploading an existing version.
+verification**. In that case it resolves the original release tag and stops if the
+tag is missing. Check crates.io first to avoid uploading an existing version.
 
 For the first release of a new crate, crates.io requires an API token with permission to publish
 new crates. Use `cargo login` and publish from a clean checkout of `main`. Publish
