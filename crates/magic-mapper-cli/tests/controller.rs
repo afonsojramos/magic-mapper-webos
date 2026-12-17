@@ -1104,3 +1104,21 @@ fn debugging_is_explicit_scoped_and_temporary() {
             .contains_key("debugActions")
     );
 }
+
+#[test]
+fn legacy_mapper_cannot_acknowledge_debug_requests() {
+    let p = Preview::new("legacy-debug");
+    let lock = fs::File::create(p.0.join("daemon.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let _socket = UnixDatagram::bind(p.0.join("control.sock")).unwrap();
+    fs::write(
+        p.0.join("status.json"),
+        br#"{"active":true,"version":"1.3.2"}"#,
+    )
+    .unwrap();
+    for mode in ["off", "actions"] {
+        let reply = p.call(&["debug", mode]);
+        assert_eq!(reply["ok"], false);
+        assert!(reply["error"].as_str().unwrap().contains("Restart"));
+    }
+}

@@ -519,10 +519,17 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
                 Some("off") => "debug off",
                 _ => return Err("Choose debug apps, debug actions or debug off.".into()),
             };
-            if !active(store)?
-                || (value == Some("actions") && read(&store.path(STATUS))?["active"] != true)
-            {
+            if !active(store)? {
                 return Err("Start the mapper first.".into());
+            }
+            // An in-place upgrade can leave an older daemon listening. A
+            // successful socket write alone does not mean it knows this command.
+            let state = read(&store.path(STATUS))?;
+            if !state["debugActions"].is_boolean() {
+                return Err("Restart the mapper to use the updated diagnostics.".into());
+            }
+            if value == Some("actions") && state["active"] != true {
+                return Err("Wait for the remote to connect first.".into());
             }
             signal(store, command)?;
             return Ok(json!({"requested":value}));

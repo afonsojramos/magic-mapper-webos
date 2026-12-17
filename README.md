@@ -326,6 +326,8 @@ sources and action results.
 
 ### Troubleshoot an action
 
+If you updated while the mapper was running, choose **Stop mapper** and then **Start mapper** in Settings to load the new version.
+
 On the TV, open a root shell and go to the controller directory.
 
 ```sh
