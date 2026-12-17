@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.1.1...magic-mapper-runtime-v1.2.0) (2026-12-17)
+
+
+### Features
+
+* **runtime:** support confirmed startup recovery for remote mappers ([e5a1276](https://github.com/afonsojramos/magic-mapper-webos/commit/e5a127697f58b2770754b040be9d3676f87e5c04))
+* **ui:** prioritize startup recovery and simplify button capture ([13f2458](https://github.com/afonsojramos/magic-mapper-webos/commit/13f24582d9771d131e38569a31590e5cefb1f0a8))
+
 ## [1.1.1](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.1.0...magic-mapper-runtime-v1.1.1) (2026-12-17)
 
 
