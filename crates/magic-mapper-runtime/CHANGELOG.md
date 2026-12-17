@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.2.0...magic-mapper-runtime-v1.3.0) (2026-12-17)
+
+
+### Features
+
+* **runtime:** inspect startup backups under the controller lock ([bc87ceb](https://github.com/afonsojramos/magic-mapper-webos/commit/bc87ceb9dc0e7dcc175ba1824f192dfe92898cc1))
+
 ## [1.2.0](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.1.1...magic-mapper-runtime-v1.2.0) (2026-12-17)
 
 
