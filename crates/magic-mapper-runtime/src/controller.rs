@@ -525,11 +525,13 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
             // An in-place upgrade can leave an older daemon listening. A
             // successful socket write alone does not mean it knows this command.
             let state = read(&store.path(STATUS))?;
+            if state["waitingForRemote"] == true
+                || (value == Some("actions") && state["active"] != true)
+            {
+                return Err("Wait for the remote to connect first.".into());
+            }
             if !state["debugActions"].is_boolean() {
                 return Err("Restart the mapper to use the updated diagnostics.".into());
-            }
-            if value == Some("actions") && state["active"] != true {
-                return Err("Wait for the remote to connect first.".into());
             }
             signal(store, command)?;
             return Ok(json!({"requested":value}));

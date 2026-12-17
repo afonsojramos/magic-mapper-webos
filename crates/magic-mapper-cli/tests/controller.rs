@@ -1121,4 +1121,11 @@ fn legacy_mapper_cannot_acknowledge_debug_requests() {
         assert_eq!(reply["ok"], false);
         assert!(reply["error"].as_str().unwrap().contains("Restart"));
     }
+    fs::write(
+        p.0.join("status.json"),
+        br#"{"active":false,"waitingForRemote":true}"#,
+    )
+    .unwrap();
+    let reply = p.call(&["debug", "actions"]);
+    assert_eq!(reply["error"], "Wait for the remote to connect first.");
 }
