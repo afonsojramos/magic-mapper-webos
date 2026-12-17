@@ -1,0 +1,50 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "526afeb46237c13f6cd546096633b3b7f9bf7ec7",
+  "release-type": "rust",
+  "separate-pull-requests": true,
+  "make-latest": false,
+  "label": "autorelease: crate",
+  "packages": {
+    "crates/magic-mapper-core": {
+      "component": "magic-mapper-core",
+      "extra-files": [
+        {
+          "type": "toml",
+          "path": "/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='magic-mapper-core')].version"
+        },
+        {
+          "type": "toml",
+          "path": "/Cargo.toml",
+          "jsonpath": "$.workspace.dependencies['magic-mapper-core'].version"
+        }
+      ]
+    },
+    "crates/magic-mapper-webos": {
+      "component": "magic-mapper-webos",
+      "extra-files": [
+        {
+          "type": "toml",
+          "path": "/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='magic-mapper-webos')].version"
+        },
+        {
+          "type": "toml",
+          "path": "/Cargo.toml",
+          "jsonpath": "$.workspace.dependencies['magic-mapper-webos'].version"
+        }
+      ]
+    },
+    "crates/magic-mapper-runtime": {
+      "component": "magic-mapper-runtime",
+      "extra-files": [
+        {
+          "type": "toml",
+          "path": "/Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='magic-mapper-runtime')].version"
+        }
+      ]
+    }
+  }
+}
