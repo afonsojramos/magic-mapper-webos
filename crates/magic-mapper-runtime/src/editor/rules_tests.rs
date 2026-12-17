@@ -254,3 +254,20 @@ fn home_assistant_needs_a_webhook_id_before_saving_or_testing() {
         }
     }
 }
+
+#[test]
+fn app_rules_show_only_saved_default_actions() {
+    let specific = json!({"appId":"youtube","function":"screen_off"});
+    let mut m = open(specific.clone());
+    choose(&mut m, &["App rules"]);
+    assert_eq!(
+        m.rows()
+            .iter()
+            .map(|r| r.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Choose an app", "youtube"]
+    );
+    let mut m = open(json!([specific,{"appId":"!","function":"screen_off"}]));
+    choose(&mut m, &["App rules", "Default action"]);
+    assert_eq!(m.panels.last().unwrap().title, "Default action");
+}

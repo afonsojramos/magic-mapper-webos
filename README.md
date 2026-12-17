@@ -37,8 +37,9 @@ on the same input again less than 300 ms after the first release. Only an applic
 press delays a single tap. Without a single-press mapping, a tap replays the original key.
 In IR observation mode the TV already receives the key.
 
-Open **App rules** for the gesture and choose an installed app. Adding a rule to a simple
-action keeps that action under **Other apps**. Editing a rule keeps the other rules and
+Open **App rules** for the gesture and choose an installed app. If no rule matches, the button
+keeps its usual behavior. Adding a rule to an existing action keeps that action under
+**Default action** for other apps. Editing a rule keeps the other rules and
 gestures. For example, this mapping shows display information on a tap, disables a hold,
 and turns off the screen on a double press in Luma.
 

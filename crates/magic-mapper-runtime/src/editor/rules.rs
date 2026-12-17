@@ -164,7 +164,7 @@ impl Model {
         };
         if let Some(app) = app {
             title.push_str(" · ");
-            title.push_str(if app == "!" { "Other apps" } else { app });
+            title.push_str(if app == "!" { "Default action" } else { app });
         }
         title
     }
@@ -270,12 +270,10 @@ impl Model {
             .position(|v| v["appId"] == "!")
             .or(simple.then_some(0));
         if let Some(i) = fallback {
-            rows.push(Row::new("Other apps", describe(&items[i]), Op::EditRule(i)));
-        } else {
             rows.push(Row::new(
-                "Other apps",
-                "Add a fallback when no app rule matches.",
-                Op::AddRule("!".into()),
+                "Default action",
+                describe(&items[i]),
+                Op::EditRule(i),
             ));
         }
         for (i, item) in items.iter().enumerate() {
@@ -283,7 +281,7 @@ impl Model {
                 continue;
             }
             let title = match item["appId"].as_str() {
-                Some("!") => "Other apps",
+                Some("!") => "Default action",
                 Some(name) => name,
                 None => "Every app",
             };
@@ -291,8 +289,12 @@ impl Model {
         }
         let hint = if simple {
             "Adding an app keeps the current action for other apps."
-        } else {
+        } else if items.iter().any(|item| item.get("appId").is_none()) {
             "Actions marked “Every app” also run when an app rule matches."
+        } else if fallback.is_some() {
+            "The default action runs when the current app is known and no earlier rule matches."
+        } else {
+            "Without a matching app rule, the button keeps its usual behavior."
         };
         self.panels
             .push(Panel::new(&self.context_label(), "App rules", hint, rows));
@@ -322,9 +324,9 @@ impl Model {
         };
         let item = scope.current(&self.status["config"][&self.source]);
         let title = match item["appId"].as_str() {
-            Some("!") => "Other apps",
+            Some("!") => "Default action",
             Some(name) => name,
-            None if !self.current_action().is_array() => "Other apps",
+            None if !self.current_action().is_array() => "Default action",
             None => "Every app",
         };
         let mut panel = Panel::new(
