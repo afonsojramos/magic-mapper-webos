@@ -841,3 +841,22 @@ fn boot_requires_installed_hook_and_keeps_interactive_start_separate() {
     assert_eq!(p.call(&["boot"])["ok"], false);
     assert!(!p.0.join("init.d/z-magic-mapper").exists());
 }
+
+#[test]
+fn edits_do_not_interrupt_a_pending_boot() {
+    let p = Preview::new("waiting");
+    let lock = fs::File::create(p.0.join("daemon.lock")).unwrap();
+    lock.try_lock().unwrap();
+    fs::write(
+        p.0.join("status.json"),
+        r#"{"waitingForRemote":true,"active":false}"#,
+    )
+    .unwrap();
+    let result = p.call(&["configure-settings", &encode(json!({"block_mouse":true}))]);
+    assert_eq!(
+        result["error"],
+        "Wait for the remote to connect before making changes."
+    );
+    assert!(!p.0.join("settings.json").exists());
+    drop(lock);
+}

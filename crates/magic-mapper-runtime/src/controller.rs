@@ -177,8 +177,16 @@ fn configure(store: &Store, file: &str, next: &Value) -> Result<()> {
     } else {
         None
     };
-    if old.as_ref() == Some(next) && active(store)? {
-        return Ok(());
+    if active(store)? {
+        if old.as_ref() == Some(next) {
+            return Ok(());
+        }
+        // An interactive restart would discard the boot retry window.
+        if store.host_hook.is_none()
+            && read(&store.path(STATUS)).is_ok_and(|s| s["waitingForRemote"] == true)
+        {
+            return Err("Wait for the remote to connect before making changes.".into());
+        }
     }
     store.check_runtime()?;
     let running = stop(store)?;
