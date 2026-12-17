@@ -399,10 +399,26 @@ fn import_mappings(store: &Store, expected: Option<&str>) -> Result<Value> {
     Ok(json!({"status":status(store)?}))
 }
 
+fn action_error(error: magic_mapper_webos::Error) -> &'static str {
+    use magic_mapper_webos::Error;
+    match error {
+        Error::Cancelled => "Action cancelled.",
+        Error::Deadline => "No response in time. Check whether the action worked before retrying.",
+        Error::Missing => "This action needs a service or device that is unavailable.",
+        Error::Rejected => "The request was refused. Check the action settings.",
+        Error::InvalidResponse | Error::TooLarge => {
+            "Could not read the response. Check whether the action worked."
+        }
+        Error::Io(_) => "Could not complete the request. Check whether the action worked.",
+    }
+}
+
 pub(crate) fn test_action(store: &Store, value: &Value) -> Result<Value> {
     let action = Action::parse(value)?;
     if !store.preview {
-        Tv::detect(Default::default())?.diagnose(|tv| magic_mapper_webos::execute(tv, &action))?;
+        let tv =
+            Tv::detect(Default::default()).map_err(|_| "Could not identify the webOS version.")?;
+        magic_mapper_webos::execute(&tv, &action).map_err(action_error)?;
     }
     Ok(json!({"preview":store.preview}))
 }
@@ -435,7 +451,7 @@ fn recovery_status(store: &Store) -> Value {
 
 pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
     let mut reply = json!({});
-    if cmd == "apps" {
+    if cmd == "apps" || (cmd == "debug" && value == Some("apps")) {
         let apps = if store.preview {
             visible_apps(&json!({"apps":[
                 {"id":"com.ecklf.luma","title":"Luma","removable":true},
@@ -444,10 +460,20 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
                 {"id":"com.webos.service.hidden"}
             ]}))?
         } else {
-            Tv::detect(Default::default())?.diagnose(|tv| {
+            let list = |tv: &Tv| {
                 visible_apps(&tv.luna("com.webos.service.applicationmanager/listApps", json!({}))?)
-            })?
+            };
+            if cmd == "debug" {
+                Tv::detect(Default::default())?.diagnose(list)?
+            } else {
+                Tv::detect(Default::default())
+                    .and_then(|tv| list(&tv))
+                    .map_err(|_| "Could not load installed apps. Try opening the list again.")?
+            }
         };
+        if cmd == "debug" {
+            return Ok(json!({"count":apps.as_array().unwrap().len(),"preview":store.preview}));
+        }
         return Ok(json!({"apps":apps}));
     }
     if cmd == "capabilities" {
@@ -487,6 +513,20 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
     }
     check_owner(store, cmd)?;
     match cmd {
+        "debug" => {
+            let command = match value {
+                Some("actions") => "debug actions",
+                Some("off") => "debug off",
+                _ => return Err("Choose debug apps, debug actions or debug off.".into()),
+            };
+            if !active(store)?
+                || (value == Some("actions") && read(&store.path(STATUS))?["active"] != true)
+            {
+                return Err("Start the mapper first.".into());
+            }
+            signal(store, command)?;
+            return Ok(json!({"requested":value}));
+        }
         "export" => {
             let config = store.config()?;
             store.save(BACKUP, &config)?;

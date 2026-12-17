@@ -100,6 +100,7 @@ struct Updates {
     skipped: AtomicUsize,
     button: Mutex<Option<(Source, u16, bool)>>,
     action: Mutex<Option<String>>,
+    debug_until: Mutex<Option<Instant>>,
 }
 
 impl Updates {
@@ -122,6 +123,31 @@ impl Updates {
         }
         ok
     }
+    fn debug_session(&self, now: Instant) -> Option<Instant> {
+        self.debug_until.lock().unwrap().filter(|end| now < *end)
+    }
+
+    fn run_action(
+        &self,
+        tv: &Tv,
+        run: impl FnOnce(&Tv) -> magic_mapper_webos::Result<()>,
+    ) -> std::result::Result<(), String> {
+        let Some(session) = self.debug_session(Instant::now()) else {
+            return run(tv).map_err(|e| e.to_string());
+        };
+        // A slow call can outlive the session. Never replay a TV action to
+        // get a different error format.
+        let mut failure = None;
+        tv.diagnose(|tv| run(tv).inspect_err(|e| failure = Some(*e)))
+            .map_err(|detail| {
+                if self.debug_session(Instant::now()) == Some(session) {
+                    detail
+                } else {
+                    failure.unwrap().to_string()
+                }
+            })
+    }
+
     // Keep a failure visible even when the next action in a sequence succeeds.
     // Only the persistence thread touches the log, at most four times a second.
     fn completed(&self, function: &'static str, result: std::result::Result<(), String>) {
@@ -206,7 +232,7 @@ fn actions(tv: &Tv, store: &Store, rx: mpsc::Receiver<Job>, updates: &Updates) {
                     if tv.cancelled() {
                         return;
                     }
-                    let result = tv.diagnose(|tv| execute(tv, &action));
+                    let result = updates.run_action(tv, |tv| execute(tv, &action));
                     updates.completed(action.function(), result);
                 }
             }
@@ -215,7 +241,7 @@ fn actions(tv: &Tv, store: &Store, rx: mpsc::Receiver<Job>, updates: &Updates) {
                     "Long press disabled for {}",
                     name(key).unwrap_or("this button")
                 );
-                if let Err(reason) = tv.diagnose(|tv| toast(tv, &message)) {
+                if let Err(reason) = updates.run_action(tv, |tv| toast(tv, &message)) {
                     updates.completed("toast", Err(reason));
                 }
             }
@@ -399,6 +425,11 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv, boot: bool) -> Result<()
                     if cmd == "stop" {
                         break;
                     }
+                    if matches!(cmd.as_str(), "debug actions" | "debug off") {
+                        *updates.debug_until.lock().unwrap() = (cmd == "debug actions")
+                            .then(|| Instant::now() + Duration::from_secs(60));
+                        refresh = Instant::now();
+                    }
                     if let Some(id) = cmd.strip_prefix("discover ")
                         && id != request
                     {
@@ -455,6 +486,7 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv, boot: bool) -> Result<()
                     state["discovery"] = json!({"requestId":request,"phase":phase});
                     state["updatedAt"] = json!(now());
                     state["active"] = json!(store.preview || devices.is_some());
+                    state["debugActions"] = json!(updates.debug_session(Instant::now()).is_some());
                     state["skippedActions"] = json!(updates.skipped.load(Ordering::Relaxed));
                     updates.publish(0, state.clone());
                     refresh = Instant::now() + Duration::from_secs(2);
@@ -717,4 +749,48 @@ fn action_logs_coalesce_while_storage_is_busy() {
         updates.action.lock().unwrap().take().as_deref(),
         Some("Action screen_off completed")
     );
+}
+
+#[test]
+fn action_details_expire_and_do_not_replay() {
+    let updates = Updates::default();
+    let tv = Tv::new(4, Default::default());
+    let now = Instant::now();
+    assert_eq!(updates.debug_session(now), None);
+    let end = now + Duration::from_secs(60);
+    *updates.debug_until.lock().unwrap() = Some(end);
+    assert_eq!(updates.debug_session(now), Some(end));
+    assert_eq!(updates.debug_session(end), None);
+    let mut calls = 0;
+    let result = updates.run_action(&tv, |_| {
+        calls += 1;
+        *updates.debug_until.lock().unwrap() = None;
+        Err(magic_mapper_webos::Error::Deadline)
+    });
+    assert_eq!(calls, 1);
+    assert_eq!(result.unwrap_err(), "Operation timed out");
+}
+
+#[test]
+#[cfg(not(target_arch = "arm"))]
+fn only_an_active_session_includes_luna_details() {
+    // Desktop CI has no Luna client. Exercise a real failed spawn without
+    // changing the production executable path or sending a TV command.
+    if std::path::Path::new("/usr/bin/luna-send").exists() {
+        return;
+    }
+    let tv = Tv::new(4, Default::default());
+    let updates = Updates::default();
+    let fail = |tv: &Tv| tv.luna("service/method", json!({})).map(|_| ());
+    let plain = updates.run_action(&tv, fail).unwrap_err();
+    assert!(!plain.contains("service/method"));
+    *updates.debug_until.lock().unwrap() = Some(Instant::now() + Duration::from_secs(60));
+    let detail = updates.run_action(&tv, fail).unwrap_err();
+    assert!(detail.contains("webOS 4, -n 1, service/method"));
+    let stopped = updates.run_action(&tv, |tv| {
+        let reply = fail(tv);
+        *updates.debug_until.lock().unwrap() = None;
+        reply
+    });
+    assert_eq!(stopped.unwrap_err(), plain);
 }

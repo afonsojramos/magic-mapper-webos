@@ -1075,3 +1075,32 @@ fn startup_backup_inspection_fails_closed_on_unsafe_or_corrupt_files() {
     fs::remove_file(bad).unwrap();
     assert!(!inspect().unwrap().is_present());
 }
+
+#[test]
+fn debugging_is_explicit_scoped_and_temporary() {
+    let p = Preview::new("debug");
+    assert_eq!(p.call(&["debug", "actions"])["ok"], false);
+    let summary = p.ok(&["debug", "apps"]);
+    assert_eq!(summary, json!({"ok":true,"count":2,"preview":true}));
+    assert_eq!(p.ok(&["apps"])["apps"].as_array().unwrap().len(), 2);
+    p.ok(&["start"]);
+    let debug = || p.ok(&["status"])["status"]["debugActions"] == true;
+    assert!(!debug());
+    for invalid in [&["debug"][..], &["debug", "forever"]] {
+        assert_eq!(p.call(invalid)["ok"], false);
+    }
+    p.ok(&["debug", "actions"]);
+    p.until(debug);
+    p.ok(&["debug", "off"]);
+    p.until(|| !debug());
+    p.ok(&["debug", "actions"]);
+    p.until(debug);
+    p.ok(&["restart"]);
+    assert!(!debug());
+    assert!(
+        !p.ok(&["status"])["status"]["settings"]
+            .as_object()
+            .unwrap()
+            .contains_key("debugActions")
+    );
+}

@@ -324,6 +324,19 @@ output device that preserves Back behavior. It checks the current app on conditi
 In **Settings**, choose **View recent log** under **Mapper** to see sampled key codes, input
 sources and action results.
 
+### Troubleshoot an action
+
+On the TV, open a root shell and go to the controller directory.
+
+```sh
+cd /media/developer/apps/usr/palm/applications/com.github.afonsojramos.magicmapper/runtime
+```
+
+- Run `./mapperctl debug apps` to check the app picker once. It returns an app count or an error. It omits app names.
+- Run `./mapperctl debug actions` with the mapper running. Press the mapped button within 60 seconds, then check **View recent log**. Run `./mapperctl debug off` to stop early.
+
+Detailed action logging ends after 60 seconds or when the mapper restarts. Entries stay in the local log until it rotates. A failed Luna call can include the method, numeric error code, webOS version, command flags, exit status, and output sizes. The mapper omits request payloads and response text. Share only the relevant failure lines.
+
 ### Check for other mappers
 
 Magic Mapper checks for other mappers when it opens. If it finds a conflict, choose
