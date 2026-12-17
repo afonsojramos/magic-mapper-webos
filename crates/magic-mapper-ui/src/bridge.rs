@@ -73,7 +73,7 @@ fn parse_homebrew(response: &Value) -> Reply {
     Err("Check that Homebrew Channel is installed and running as root.".into())
 }
 
-fn request(dir: &std::path::Path, r: &Request) -> Reply {
+fn request(dir: &std::path::Path, r: &Request, startup: Option<&str>) -> Reply {
     let encoded = |v: &Value| STANDARD.encode(v.to_string());
     let call = |cmd, arg: &str| -> Reply {
         let response = send(dir, cmd, arg)?;
@@ -90,6 +90,9 @@ fn request(dir: &std::path::Path, r: &Request) -> Reply {
     };
     match r {
         Request::Status => {
+            if let Some(digest) = startup {
+                return call("change-startup", digest);
+            }
             let mut state = call("status", "diagnostics")?;
             state["piccap"] =
                 json!(call("capabilities", "").is_ok_and(|v| v["capabilities"]["piccap"] == true));
@@ -127,16 +130,16 @@ fn request(dir: &std::path::Path, r: &Request) -> Reply {
 }
 
 pub struct Bridge {
-    tx: mpsc::Sender<Request>,
+    tx: mpsc::Sender<(Request, Option<String>)>,
     pub rx: mpsc::Receiver<(Request, Reply)>,
 }
 impl Bridge {
     pub fn new(dir: PathBuf) -> Self {
-        let (tx, jobs) = mpsc::channel();
+        let (tx, jobs) = mpsc::channel::<(Request, Option<String>)>();
         let (done, rx) = mpsc::channel();
         thread::spawn(move || {
-            for job in jobs {
-                let reply = request(&dir, &job);
+            for (job, startup) in jobs {
+                let reply = request(&dir, &job, startup.as_deref());
                 if done.send((job, reply)).is_err() {
                     break;
                 }
@@ -144,8 +147,8 @@ impl Bridge {
         });
         Self { tx, rx }
     }
-    pub fn submit(&self, job: Request) -> bool {
-        self.tx.send(job).is_ok()
+    pub fn submit(&self, job: Request, startup: Option<&str>) -> bool {
+        self.tx.send((job, startup.map(str::to_owned))).is_ok()
     }
 }
 

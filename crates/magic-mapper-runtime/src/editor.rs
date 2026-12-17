@@ -256,6 +256,8 @@ impl DiscoveryPrompt {
 
 pub struct Panel {
     settings: bool,
+    startup: Vec<crate::recovery::Action>,
+    confirmation: Option<crate::recovery::Action>,
     scope: Option<Scope>,
     requires_webhook_id: bool,
     pub eyebrow: String,
@@ -266,6 +268,14 @@ pub struct Panel {
     pub focus: usize,
 }
 impl Panel {
+    pub fn is_settings(&self) -> bool {
+        self.settings
+    }
+
+    pub fn opens_startup(&self, index: usize) -> bool {
+        index < self.startup.len()
+    }
+
     /// Settings uses compact rows so all groups fit without scrolling.
     pub fn visible_rows(&self) -> usize {
         if self.settings { 8 } else { PANEL_ROWS }
@@ -275,6 +285,8 @@ impl Panel {
         Self {
             scope: None,
             settings: false,
+            startup: vec![],
+            confirmation: None,
             requires_webhook_id: false,
             eyebrow: eyebrow.to_uppercase(),
             title: title.to_owned(),
@@ -356,6 +368,8 @@ pub struct Model {
     source: String,
     pending_target: Option<String>,
     diagnostics: Option<crate::diagnostics::Report>,
+    startup: Vec<crate::recovery::Action>,
+    startup_request: Option<String>,
     piccap: bool,
     function: String,
     inputs: Value,
@@ -405,6 +419,8 @@ impl Model {
             source: String::new(),
             pending_target: None,
             diagnostics: None,
+            startup: vec![],
+            startup_request: None,
             piccap: false,
             function: String::new(),
             inputs: json!({}),
@@ -425,7 +441,11 @@ impl Model {
         let (primary, job) = if self.status.is_null() {
             ("Retry", Request::Status)
         } else if !self.installed() {
-            ("Set up mapper", Request::Install)
+            if !self.launcher && self.diagnostics.is_some_and(|d| d.detected()) {
+                ("Review startup", Request::Status)
+            } else {
+                ("Set up mapper", Request::Install)
+            }
         } else if !self.running() {
             if self.waiting_for_remote() {
                 ("Check again", Request::Status)
@@ -433,13 +453,24 @@ impl Model {
                 ("Start mapper", Request::Start)
             }
         } else {
-            ("Add button", Request::Discover { target: false })
+            (
+                if self.launcher {
+                    "Add button"
+                } else {
+                    "Map Button"
+                },
+                Request::Discover { target: false },
+            )
         };
         self.main = vec![
             Row::new("Settings", "", Op::Settings),
             Row::new(primary, "", Op::Request(job)),
         ];
-        if let Some(config) = self.status["config"].as_object() {
+        // Saved mappings survive disabling startup, but editing one starts
+        // the daemon. Require setup before making them interactive again.
+        if (self.launcher || self.installed())
+            && let Some(config) = self.status["config"].as_object()
+        {
             let mut buttons: Vec<_> = config
                 .iter()
                 .map(|(key, value)| Row::new(label(key), describe(value), Op::Edit(key.clone())))
@@ -498,10 +529,11 @@ impl Model {
             if dx < 0 && !self.panels.is_empty() {
                 self.back();
             } else if dx > 0
-                && self
+                && (self
                     .rows()
                     .get(self.selection())
                     .is_some_and(Row::opens_menu)
+                    || self.panels.last().is_some_and(|p| p.opens_startup(p.focus)))
             {
                 self.activate();
             }
@@ -525,7 +557,9 @@ impl Model {
         let checking = !self.launcher
             && matches!(request, Request::Status)
             && self.panels.first().is_some_and(|p| p.settings);
+        let changing = self.startup_request.take().is_some();
         if checking {
+            self.startup.clear();
             self.diagnostics = None;
         }
         let reply = match reply {
@@ -538,7 +572,9 @@ impl Model {
                     self.select_home(1);
                     self.request(Request::Status);
                 }
-                if checking {
+                if changing {
+                    self.request(Request::Status);
+                } else if checking {
                     self.show_diagnostics();
                 }
                 self.error = match e.as_str() {
@@ -554,6 +590,8 @@ impl Model {
             && let Some(data) = reply.get("mapperDiagnostics")
         {
             self.diagnostics = serde_json::from_value(data.clone()).ok();
+            self.startup =
+                serde_json::from_value(reply["startupActions"].clone()).unwrap_or_default();
         }
         if !matches!(&request, Request::Test(_))
             && let Some(status) = reply.get("status")
@@ -563,7 +601,20 @@ impl Model {
         }
         match request {
             Request::Status => {
-                self.piccap = reply["piccap"] == true;
+                if let Some(error) = reply["statusError"].as_str() {
+                    self.error = format!("Cannot read mapper state. {error}");
+                }
+                if let Some(piccap) = reply["piccap"].as_bool() {
+                    self.piccap = piccap;
+                }
+                if changing {
+                    self.toast = match reply["startupChanged"].as_str() {
+                        Some("DisableMapper") => "Startup disabled. Your mappings are saved.",
+                        Some("Restore") => "Startup restored. Fully restart the TV.",
+                        _ => "Startup disabled. Fully restart the TV.",
+                    }
+                    .into();
+                }
                 if checking {
                     self.show_diagnostics();
                 }
@@ -714,7 +765,9 @@ impl Model {
         let logs = Row::new("View recent log", "", Op::Request(Request::Logs));
         let uninstall = Row::new("Uninstall Magic Mapper", "", Op::Uninstall);
         let done = Row::new("Done", "", Op::Close);
-        let mut rows = if !self.installed() {
+        let mut rows = if !self.launcher && self.status.is_null() {
+            vec![logs]
+        } else if !self.installed() {
             vec![
                 Row::new(
                     "Set up mapper",
@@ -778,7 +831,11 @@ impl Model {
             }
         };
         if !self.launcher {
-            rows.insert(rows.len() - 1, self.diagnostics_row());
+            let first = self.diagnostics.is_some_and(|d| d.detected());
+            rows.insert(
+                if first { 0 } else { rows.len() - 1 },
+                self.diagnostics_row(),
+            );
         }
         let mut panel = Panel::new(
             "Magic Mapper",
@@ -798,7 +855,11 @@ impl Model {
             .iter()
             .map(|c| {
                 Row::new(
-                    text(&c["title"]),
+                    if !self.launcher && c["id"] == "common" {
+                        "Basic"
+                    } else {
+                        text(&c["title"])
+                    },
                     text(&c["summary"]),
                     Op::Category(text(&c["id"]).to_owned()),
                 )
@@ -891,7 +952,11 @@ impl Model {
         }
         self.panels.push(Panel::new(
             &self.context_label(),
-            text(&category["title"]),
+            if !self.launcher && id == "common" {
+                "Basic"
+            } else {
+                text(&category["title"])
+            },
             text(&category["summary"]),
             rows,
         ));
@@ -1108,12 +1173,21 @@ impl Model {
         let Some(op) = self.selected() else { return };
         match op {
             Op::Request(job) => {
+                if !self.launcher
+                    && self.panels.is_empty()
+                    && matches!(job, Request::Status)
+                    && !self.installed()
+                    && !self.status.is_null()
+                    && self.diagnostics.is_some_and(|d| d.detected())
+                {
+                    self.settings();
+                }
                 if !self.launcher && matches!(job, Request::Export | Request::Import(_)) {
                     self.refresh_backup();
                 }
                 self.request(job)
             }
-            Op::Settings if !self.status.is_null() => self.settings(),
+            Op::Settings if !self.status.is_null() || !self.launcher => self.settings(),
             Op::Settings => self.request(Request::Status),
             Op::Backup => self.backup(),
             Op::HomeAssistant => {
@@ -1217,7 +1291,7 @@ impl Model {
             }
             Op::Back => self.back(),
             Op::Close => self.panels.clear(),
-            Op::Info => {}
+            Op::Info => self.activate_startup(),
         }
     }
 }
@@ -1286,7 +1360,7 @@ mod tests {
             "Stop mapper",
             "Backup and restore",
             "View recent log",
-            "Check for other mappers",
+            "Startup and conflicts",
             "Uninstall Magic Mapper",
         ]
         .iter()
@@ -1513,9 +1587,33 @@ mod navigation_tests {
     use super::*;
 
     #[test]
+    fn recovery_remains_accessible_without_editable_state() {
+        let mut m = Model::new();
+        m.complete(
+            Request::Status,
+            Ok(json!({"status":{"installed":false,"config":{"red":"disabled"}}})),
+        );
+        assert_eq!(m.rows().len(), 2);
+        m.complete(
+            Request::Status,
+            Ok(json!({"status":null,"statusError":"Invalid settings"})),
+        );
+        assert!(m.error.contains("Invalid settings"));
+        m.select(0);
+        m.activate();
+        assert_eq!(
+            m.rows()
+                .iter()
+                .map(|r| r.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Startup and conflicts", "View recent log"]
+        );
+    }
+
+    #[test]
     fn hovering_a_visible_row_keeps_the_same_click_target() {
         let mut m = Model::new();
-        m.status = json!({"config": {"red":"disabled","green":"disabled","yellow":"disabled","blue":"disabled","alexa":"disabled","netflix":"disabled","prime":"disabled"}});
+        m.status = json!({"installed":true,"active":true,"config": {"red":"disabled","green":"disabled","yellow":"disabled","blue":"disabled","alexa":"disabled","netflix":"disabled","prime":"disabled"}});
         m.rebuild();
         m.select(8);
         assert_eq!(m.start, 1);

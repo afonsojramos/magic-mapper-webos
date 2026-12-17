@@ -80,7 +80,9 @@ impl Preview<'_> {
         }
         self.ui(&[
             &capture("conflict-home"),
-            "up,right,down,down,right,expect=Other mappers,ok,expect=Other mappers",
+            "up,right,expect=Settings",
+            &capture("warning-first"),
+            "right,expect=Startup and conflicts,right,expect=Disable at startup?,down,right,expect=Disable at startup?,left,expect=Startup and conflicts",
             &capture("conflicts"),
             "left,left",
             HOME,
@@ -91,6 +93,22 @@ impl Preview<'_> {
             }
             fs::remove_file(file)?;
         }
+        let hook = hooks.join("inputhook");
+        let body =
+            r#"output=$(luna-send -n 1 "luna://org.webosbrew.inputhook.service/start" '{}')"#;
+        fs::write(&hook, body)?;
+        self.ui(&[
+            "ok,expect=Startup and conflicts,right,expect=Disable at startup?,down,ok,expect=Startup and conflicts",
+            &capture("restore-startup"),
+        ])?;
+        if hook.exists() {
+            return Err("Input Hook was not paused".into());
+        }
+        self.ui(&["up,right,down,down,right,right,expect=Restore at startup?,down,ok,expect=Startup and conflicts"])?;
+        if fs::read_to_string(&hook)? != body {
+            return Err("Input Hook changed on restore".into());
+        }
+        fs::remove_file(hook)?;
         fs::write(
             self.0.join("legacy.json"),
             serde_json::to_vec(&json!({
@@ -105,7 +123,7 @@ impl Preview<'_> {
             "ok,expect=Settings",
             &capture("settings"),
             "click=1300:840,expect=Settings,click=1300:900,expect=Uninstall Magic Mapper?",
-            "left,up,right,expect=Other mappers,left,up,right,expect=What the mapper sees,left,left",
+            "left,up,right,expect=Startup and conflicts,left,up,right,expect=What the mapper sees,left,left",
             HOME,
         ])?;
         let state = self.status()?;
@@ -121,7 +139,9 @@ impl Preview<'_> {
             &capture("level"),
             "back,expect=Picture & screen,back,expect=What should it do?,left,expect=Alexa,left",
             HOME,
-            "click=1690:207,key=1044,expect=What should it do?,ok,ok",
+            "click=1690:207",
+            &capture("map-button"),
+            "key=1044,expect=What should it do?,ok,expect=Basic,ok",
             HOME,
         ])?;
         check("Rakuten", &self.status()?["config"]["rakuten"], "disabled")?;
@@ -269,6 +289,21 @@ impl Preview<'_> {
             HOME,
         ])?;
         check("import snapshot", &self.status()?["config"], original)?;
+        let saved = self.status()?["config"].clone();
+        self.controller("stop")?;
+        self.ui(&[
+            "up,right,down,down,down,down,down,down,right,right,expect=Disable Magic Mapper?",
+            &capture("disable-mapper"),
+            "down,ok,expect=Startup and conflicts",
+        ])?;
+        check("disable startup", &self.status()?["installed"], false)?;
+        check(
+            "saved while disabled",
+            &self.status()?["config"],
+            saved.clone(),
+        )?;
+        self.ui(&["ok", HOME])?;
+        check("reenable", &self.status()?["config"], saved)?;
         self.ui(&["up,ok,down,down,down,down,down,down,down,ok,down,ok"])?;
         let state = self.status()?;
         check("uninstall", &state["installed"], false)?;
@@ -299,7 +334,11 @@ impl Preview<'_> {
         let mut count = 0;
         // Reopen the first mapping for each editor and read back its saved defaults.
         for (index, category) in categories.iter().enumerate() {
-            let title = category["title"].as_str().ok_or("Missing category title")?;
+            let title = if category["id"] == "common" {
+                "Basic"
+            } else {
+                category["title"].as_str().ok_or("Missing category title")?
+            };
             let rows = actions.iter().filter(|a| a["category"] == category["id"]);
             for (row, action) in rows.enumerate() {
                 let id = action["id"].as_str().ok_or("Missing action ID")?;

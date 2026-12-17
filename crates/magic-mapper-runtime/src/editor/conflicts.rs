@@ -1,14 +1,56 @@
 use super::*;
-use crate::diagnostics::Report;
+use crate::{diagnostics::Report, recovery::Change};
 
 impl Model {
+    /// Standalone hosts pair this confirmation with the next Status request.
+    /// Launcher models never produce a startup write.
+    pub fn startup_confirmation(&self) -> Option<&str> {
+        self.startup_request.as_deref()
+    }
+
+    pub(super) fn activate_startup(&mut self) {
+        let Some(p) = self.panels.last() else { return };
+        if let Some(action) = p.startup.get(p.focus).cloned() {
+            let (title, hint) = match action.change {
+                Change::DisableMapper => (
+                    "Disable Magic Mapper?",
+                    "Stop the mapper and remove its startup hook. Set up the mapper again to use your saved mappings.",
+                ),
+                Change::Disable => (
+                    "Disable at startup?",
+                    "Move this script to a private backup. Fully restart the TV to stop the other mapper.",
+                ),
+                Change::Restore => (
+                    "Restore at startup?",
+                    "Return this script to startup. Fully restart the TV to run it.",
+                ),
+            };
+            let mut panel = Panel::new(
+                "Startup",
+                title,
+                &format!("{} · {hint}", action.filename),
+                vec![
+                    Row::new("Cancel", "", Op::Back),
+                    Row::new("Confirm", "", Op::Info),
+                ],
+            );
+            panel.confirmation = Some(action);
+            self.panels.push(panel);
+        } else if let Some(action) = &p.confirmation
+            && p.focus == 1
+        {
+            self.startup_request = Some(action.digest.clone());
+            self.request(Request::Status);
+        }
+    }
+
     pub fn mapper_warning(&self) -> Option<&'static str> {
         if self.launcher || self.status.is_null() {
             return None;
         }
         match self.diagnostics {
             Some(d) if d.detected() => {
-                Some("Check for other mappers in Settings · Startup or session activity detected")
+                Some("Other mapper detected · Open Settings to review startup")
             }
             None => Some("Mapper check unavailable · Try again in Settings"),
             _ => None,
@@ -19,10 +61,14 @@ impl Model {
         let detail = match self.diagnostics {
             None => "Check unavailable. Try again.",
             Some(d) if d.detected() => "Review startup and session details",
+            Some(_) if self.startup.iter().any(|a| a.change == Change::Restore) => {
+                "Restore a disabled startup script"
+            }
+            Some(_) if !self.startup.is_empty() => "Manage startup · No other mappers detected",
             Some(_) => "No other mappers detected",
         };
         Row::new(
-            "Check for other mappers",
+            "Startup and conflicts",
             detail,
             Op::Request(Request::Status),
         )
@@ -40,17 +86,35 @@ impl Model {
         {
             self.select(index);
         }
-        let mut rows = vec![Row::new("Check again", "", Op::Request(Request::Status))];
+        let mut rows: Vec<_> = self
+            .startup
+            .iter()
+            .map(|action| {
+                let title = match action.change {
+                    Change::Disable => "Disable at startup",
+                    Change::Restore => "Restore at startup",
+                    Change::DisableMapper => "Disable Magic Mapper at startup",
+                };
+                Row::new(title, &action.filename, Op::Info)
+            })
+            .collect();
+        rows.push(Row::new("Check again", "", Op::Request(Request::Status)));
         let hint = match self.diagnostics {
             None => "Could not check other mappers. Try again.",
+            Some(d)
+                if !d.detected() && self.startup.iter().any(|a| a.change == Change::Restore) =>
+            {
+                "A script is backed up. Restore it to switch back."
+            }
             Some(d) if !d.detected() => "No other mappers detected.",
             Some(d) => {
                 append_findings(&mut rows, d);
-                "This check leaves apps and startup scripts unchanged. Standby does not end a session."
+                "Review each script before changing it. Restart the TV after switching mappers."
             }
         };
-        self.panels
-            .push(Panel::new("Settings", "Other mappers", hint, rows));
+        let mut panel = Panel::new("Settings", "Startup and conflicts", hint, rows);
+        panel.startup = self.startup.clone();
+        self.panels.push(panel);
     }
 }
 
@@ -125,7 +189,7 @@ fn checking_again_replaces_findings_and_never_treats_an_unavailable_scan_as_clea
     assert!(m.mapper_warning().is_some());
     m.select(0);
     m.activate();
-    m.select(2);
+    m.select(0);
     m.activate();
     update(&mut m, Some(d), false);
     assert_eq!(m.rows().len(), 5);
@@ -149,6 +213,6 @@ fn checking_again_replaces_findings_and_never_treats_an_unavailable_scan_as_clea
     assert!(m.mapper_warning().unwrap().contains("unavailable"));
     m.back();
     assert!(m.rows()[m.selection()].detail.contains("unavailable"));
-    assert_eq!(m.rows()[m.selection()].title, "Check for other mappers");
+    assert_eq!(m.rows()[m.selection()].title, "Startup and conflicts");
     assert!(m.next.is_none());
 }

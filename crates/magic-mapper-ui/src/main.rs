@@ -255,7 +255,7 @@ fn main() -> Result<(), String> {
     video.text_input().stop();
     while !model.exit {
         if let Some(job) = model.next.take()
-            && !bridge.submit(job)
+            && !bridge.submit(job, model.startup_confirmation())
         {
             return Err("Controller worker stopped".into());
         }
@@ -283,6 +283,10 @@ fn main() -> Result<(), String> {
         if let Some(steps) = script.as_mut() {
             if start.elapsed() > Duration::from_secs(45) {
                 return Err("Preview timed out".into());
+            }
+            if model.discovery.is_some() && steps.front().is_some_and(|s| s.starts_with("capture="))
+            {
+                script_step(&steps.pop_front().unwrap(), &mut model, &mut display)?;
             }
             if model.discovery.is_some() && steps.front().is_some_and(|s| s.starts_with("key=")) {
                 let code = steps.pop_front().unwrap()[4..]
