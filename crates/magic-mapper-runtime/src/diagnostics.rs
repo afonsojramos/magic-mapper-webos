@@ -138,7 +138,9 @@ pub(crate) fn inspect(store: &Store) -> Result<Report> {
         match startup_mapper(name, &script) {
             Some(LegacyMapper::Python) => report.python_startup = true,
             Some(LegacyMapper::InputHook) => report.input_hook_startup = true,
-            None if name == HOOK && store.native_hook(&script) => {}
+            // Upgrade ownership includes old Python scripts. Only the current
+            // native script is safe to omit from a diagnostic report.
+            None if name == HOOK && script.trim() == Store::native_startup().trim() => {}
             None => report.unknown_startup = true,
         }
     }

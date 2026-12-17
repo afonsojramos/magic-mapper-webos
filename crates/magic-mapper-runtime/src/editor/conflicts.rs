@@ -142,7 +142,13 @@ fn checking_again_replaces_findings_and_never_treats_an_unavailable_scan_as_clea
     update(&mut m, Some(d), true);
     assert_eq!(m.panels.len(), 2);
     assert!(m.mapper_warning().is_none());
+    m.activate();
+    let request = m.next.take().unwrap();
+    m.complete(request, Err("Controller unavailable".into()));
+    assert!(m.panels.last().unwrap().hint.contains("Could not check"));
+    assert!(m.mapper_warning().unwrap().contains("unavailable"));
     m.back();
+    assert!(m.rows()[m.selection()].detail.contains("unavailable"));
     assert_eq!(m.rows()[m.selection()].title, "Check for other mappers");
     assert!(m.next.is_none());
 }

@@ -208,7 +208,7 @@ impl Store {
         }))
     }
 
-    pub(crate) fn native_hook(&self, script: &str) -> bool {
+    fn owned_mapper_hook(&self, script: &str) -> bool {
         // Both the original Python hook and the native hook set APP_DIR.
         let app = format!("APP_DIR=/media/developer/apps/usr/palm/applications/{ID}");
         script.lines().any(|line| line == app)
@@ -225,7 +225,7 @@ impl Store {
         let owned = if name == "start_magic_mapper" {
             crate::diagnostics::startup_mapper(name, &script).is_some()
         } else {
-            self.native_hook(&script)
+            self.owned_mapper_hook(&script)
         };
         Ok(if owned { Hook::Owned } else { Hook::Foreign })
     }
@@ -351,11 +351,8 @@ impl Store {
         Ok(())
     }
 
-    pub fn hook(&self) -> Result<()> {
-        fs::create_dir_all(&self.hooks)?;
-        self.check_hook()?;
-        let dest = self.hooks.join(HOOK);
-        let hook = format!(
+    pub(crate) fn native_startup() -> String {
+        format!(
             r#"#!/bin/sh
 APP_DIR=/media/developer/apps/usr/palm/applications/{ID}
 if [ ! -f "$APP_DIR/runtime/mapperctl.sh" ]; then
@@ -364,7 +361,14 @@ if [ ! -f "$APP_DIR/runtime/mapperctl.sh" ]; then
 fi
 exec /bin/sh "$APP_DIR/runtime/mapperctl.sh" start >/dev/null 2>&1
 "#
-        );
+        )
+    }
+
+    pub fn hook(&self) -> Result<()> {
+        fs::create_dir_all(&self.hooks)?;
+        self.check_hook()?;
+        let dest = self.hooks.join(HOOK);
+        let hook = Self::native_startup();
         write(&dest, hook.as_bytes(), 0o755)?;
         for name in OLD {
             self.remove_hook(name)?;
