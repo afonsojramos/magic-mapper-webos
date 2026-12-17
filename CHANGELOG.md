@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.6.1](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.6.0...v2.6.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **runtime:** filter hidden services and input wrappers from app pickers ([b9aa3e6](https://github.com/afonsojramos/magic-mapper-webos/commit/b9aa3e672b867fb07d73e7f917a7498197617959))
+
 ## [2.6.0](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.5.0...v2.6.0) (2026-12-17)
 
 
