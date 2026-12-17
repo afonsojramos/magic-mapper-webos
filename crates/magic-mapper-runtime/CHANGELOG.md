@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.2](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.3.1...magic-mapper-runtime-v1.3.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **runtime:** report Luna failures for mapped actions and app selection ([#43](https://github.com/afonsojramos/magic-mapper-webos/issues/43)) ([b0a6d15](https://github.com/afonsojramos/magic-mapper-webos/commit/b0a6d154a05e093be2609cdbdaa4675c538e6078))
+
 ## [1.3.1](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.3.0...magic-mapper-runtime-v1.3.1) (2026-12-17)
 
 
