@@ -314,10 +314,13 @@ fn visible_app_id(app: &Value) -> Option<&str> {
     (!system || app["visible"] == true).then_some(id)
 }
 
-fn visible_apps(reply: &Value) -> Result<Value> {
+fn visible_apps(reply: &Value) -> magic_mapper_webos::Result<Value> {
     let mut apps = Vec::new();
     let mut seen = HashSet::new();
-    for app in reply["apps"].as_array().ok_or("Missing app inventory")? {
+    for app in reply["apps"]
+        .as_array()
+        .ok_or(magic_mapper_webos::Error::InvalidResponse)?
+    {
         let Some(id) = visible_app_id(app).filter(|id| seen.insert(*id)) else {
             continue;
         };
@@ -399,7 +402,7 @@ fn import_mappings(store: &Store, expected: Option<&str>) -> Result<Value> {
 pub(crate) fn test_action(store: &Store, value: &Value) -> Result<Value> {
     let action = Action::parse(value)?;
     if !store.preview {
-        magic_mapper_webos::execute(&Tv::detect(Default::default())?, &action)?;
+        Tv::detect(Default::default())?.diagnose(|tv| magic_mapper_webos::execute(tv, &action))?;
     }
     Ok(json!({"preview":store.preview}))
 }
@@ -433,18 +436,19 @@ fn recovery_status(store: &Store) -> Value {
 pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
     let mut reply = json!({});
     if cmd == "apps" {
-        let reply = if store.preview {
-            json!({"apps":[
+        let apps = if store.preview {
+            visible_apps(&json!({"apps":[
                 {"id":"com.ecklf.luma","title":"Luma","removable":true},
                 {"id":"com.webos.app.browser","title":"Browser","visible":true},
                 {"id":"com.webos.app.hdmi1","visible":true},
                 {"id":"com.webos.service.hidden"}
-            ]})
+            ]}))?
         } else {
-            Tv::detect(Default::default())?
-                .luna("com.webos.service.applicationmanager/listApps", json!({}))?
+            Tv::detect(Default::default())?.diagnose(|tv| {
+                visible_apps(&tv.luna("com.webos.service.applicationmanager/listApps", json!({}))?)
+            })?
         };
-        return Ok(json!({"apps":visible_apps(&reply)?}));
+        return Ok(json!({"apps":apps}));
     }
     if cmd == "capabilities" {
         let piccap = store.preview
