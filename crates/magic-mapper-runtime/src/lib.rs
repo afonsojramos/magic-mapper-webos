@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod editor;
 mod foreground;
 mod legacy;
+pub mod recovery;
 mod store;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -69,6 +70,18 @@ impl Runtime {
     fn connect(store: Store) -> Result<Self> {
         store.check_runtime()?;
         Ok(Self(store))
+    }
+
+    /// Inspect reversible startup changes. Present the filename and operation
+    /// for confirmation, keeping the digest on the trusted host.
+    pub fn startup_actions(&self) -> Vec<recovery::Action> {
+        recovery::actions(&self.0)
+    }
+
+    /// Apply one confirmed startup change under the controller lock. Recheck
+    /// after a stale confirmation. Other applications keep running until reboot.
+    pub fn change_startup(&self, digest: &str) -> Result<Value> {
+        controller::handle(&self.0, "change-startup", Some(digest))
     }
 
     /// Check known competing mappers without stopping services or modifying hooks.
@@ -191,7 +204,10 @@ pub fn run_controller(preview: Option<PathBuf>, cmd: &str, value: Option<&str>) 
     let mut reply = controller::handle(&store, cmd, value)?;
     // Only the standalone editor requests a scan. Keep ordinary status polling
     // cheap, and never turn a completed operation into a failure if a scan fails.
-    if value == Some("diagnostics") && matches!(cmd, "status" | "install" | "start" | "stop") {
+    if cmd == "change-startup"
+        || (value == Some("diagnostics") && matches!(cmd, "status" | "install" | "start" | "stop"))
+    {
+        reply["startupActions"] = json!(recovery::actions(&store));
         reply["mapperDiagnostics"] = json!(diagnostics::inspect(&store).ok());
     }
     Ok(reply)
