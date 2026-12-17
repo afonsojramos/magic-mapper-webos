@@ -667,73 +667,76 @@ impl Model {
         let settings = &self.status["settings"];
         let ir = settings["ir_input_enabled"] == true;
         let missing = ir && self.running() && self.status["irInputDevice"].is_null();
-        let mut rows = if !self.installed() {
+        let logs = Row::new("View recent log", "", Op::Request(Request::Logs));
+        let uninstall = Row::new("Uninstall Magic Mapper", "", Op::Uninstall);
+        let done = Row::new("Done", "", Op::Close);
+        let rows = if !self.installed() {
             vec![
                 Row::new(
                     "Set up mapper",
                     "Import existing mappings and start at boot.",
                     Op::Request(Request::Install),
                 ),
-                Row::new("View recent log", "", Op::Request(Request::Logs)),
-                Row::new("Uninstall Magic Mapper", "", Op::Uninstall),
-                Row::new("Done", "", Op::Close),
+                logs,
+                if self.launcher { done } else { uninstall },
             ]
         } else {
-            vec![
-                Row::new(
+            let blocked = settings["block_mouse"] == true;
+            let ir_input = Row::new(
+                "IR remote input",
+                if missing {
+                    "No IR receiver detected"
+                } else if ir {
+                    "On · Works when Bluetooth is off"
+                } else {
+                    "Off · Also listen for infrared presses"
+                },
+                Op::Request(Request::Settings(json!({"ir_input_enabled":!ir}))),
+            );
+            let toggle = if self.running() {
+                Row::new("Stop mapper", "", Op::Request(Request::Stop))
+            } else {
+                Row::new("Start mapper", "", Op::Request(Request::Start))
+            };
+            let buttons = Row::new(
+                "Choose a button by name",
+                "Includes Back and alternate IR keys",
+                Op::ListButtons(false),
+            );
+            let backup = Row::new(
+                "Backup and restore",
+                "Save or restore your remote settings.",
+                Op::Backup,
+            );
+            if self.launcher {
+                // Launchers adapt the original row order and pointer operation themselves.
+                let pointer = Row::new(
                     "Magic Remote pointer",
-                    if settings["block_mouse"] == true {
+                    if blocked {
                         "Blocked across the TV"
                     } else {
                         "Allowed across the TV"
                     },
                     Op::Pointer,
-                ),
-                Row::new(
-                    "IR remote input",
-                    if missing {
-                        "No IR receiver detected"
-                    } else if ir {
-                        "On · Works when Bluetooth is off"
-                    } else {
-                        "Off · Also listen for infrared presses"
-                    },
-                    Op::Request(Request::Settings(json!({"ir_input_enabled":!ir}))),
-                ),
-                if self.running() {
-                    Row::new("Stop mapper", "", Op::Request(Request::Stop))
-                } else {
-                    Row::new("Start mapper", "", Op::Request(Request::Start))
-                },
-                Row::new("View recent log", "", Op::Request(Request::Logs)),
-                Row::new("Uninstall Magic Mapper", "", Op::Uninstall),
-                Row::new(
-                    "Choose a button by name",
-                    "Includes Back and alternate IR keys",
-                    Op::ListButtons(false),
-                ),
-                Row::new(
-                    "Backup and restore",
-                    "Save or restore your remote settings.",
-                    Op::Backup,
-                ),
-                Row::new("Done", "", Op::Close),
-            ]
-        };
-        if self.launcher {
-            rows.retain(|row| !matches!(row.op, Op::Uninstall));
-        } else {
-            rows.retain(|row| !matches!(row.op, Op::Close));
-            if let Some(pointer) = rows.iter_mut().find(|row| matches!(row.op, Op::Pointer)) {
-                let blocked = settings["block_mouse"] == true;
-                pointer.detail = if blocked { "Off" } else { "On" }.into();
-                pointer.op = Op::Request(Request::Settings(json!({"block_mouse": !blocked})));
+                );
+                vec![pointer, ir_input, toggle, logs, buttons, backup, done]
+            } else {
+                let pointer = Row::new(
+                    "Magic Remote pointer",
+                    if blocked { "Off" } else { "On" },
+                    Op::Request(Request::Settings(json!({"block_mouse": !blocked}))),
+                );
+                vec![pointer, ir_input, buttons, toggle, backup, logs, uninstall]
             }
-        }
+        };
         self.panels.push(Panel::new(
             "Magic Mapper",
             "Settings",
-            "The mapper runs locally on this TV.",
+            if self.launcher {
+                "The mapper runs locally on this TV."
+            } else {
+                ""
+            },
             rows,
         ));
     }
@@ -1178,6 +1181,74 @@ mod tests {
             Ok(json!({"status":{"installed":true, "active":true, "config":config}})),
         );
         m
+    }
+
+    #[test]
+    fn settings_return_to_the_opening_row_and_then_the_settings_button() {
+        let mut m = model(json!({}));
+        m.select(0);
+        m.move_focus(1, 0);
+        assert!(m.rows().len() <= PANEL_ROWS);
+        for (i, title) in [
+            "Magic Remote pointer",
+            "IR remote input",
+            "Choose a button by name",
+            "Stop mapper",
+            "Backup and restore",
+            "View recent log",
+            "Uninstall Magic Mapper",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(m.rows()[i].title, *title);
+            m.select(i);
+            m.move_focus(1, 0);
+            if i == 5 {
+                let request = m.next.take().unwrap();
+                assert!(matches!(request, Request::Logs));
+                m.complete(request, Ok(json!({"log":""})));
+            }
+            if matches!(i, 2 | 4 | 5 | 6) {
+                assert_eq!(m.panels.len(), 2);
+                m.move_focus(-1, 0);
+            } else {
+                assert!(m.next.is_none());
+            }
+            assert_eq!(m.panels.len(), 1);
+            assert_eq!(m.selection(), i);
+        }
+        m.back();
+        assert!(matches!(m.selected(), Some(Op::Settings)));
+    }
+
+    #[test]
+    fn settings_keep_focus_when_the_mapper_stops_and_restarts() {
+        let mut m = model(json!({}));
+        m.select(0);
+        m.activate();
+        m.select(3);
+        for active in [false, true] {
+            m.activate();
+            let request = m.next.take().unwrap();
+            assert!(matches!(
+                (active, &request),
+                (true, Request::Start) | (false, Request::Stop)
+            ));
+            m.complete(
+                request,
+                Ok(json!({"status":{"installed":true,"active":active,"config":{}}})),
+            );
+            assert_eq!(m.selection(), 3);
+            assert_eq!(
+                m.rows()[3].title,
+                if active {
+                    "Stop mapper"
+                } else {
+                    "Start mapper"
+                }
+            );
+        }
     }
 
     #[test]

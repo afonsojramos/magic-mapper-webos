@@ -81,8 +81,8 @@ discovery. An arrow key can become the button you copy.
 <summary>Supported buttons, actions and input options</summary>
 
 - Discover a remote button while suppressing its normal action. Back cancels discovery.
-- Select any of the 54 named buttons under **Settings → Choose a button by name**. To copy Back or a
-  key missing from your remote, use **Everyday actions → Copy a button by name**.
+- In **Settings**, use **Choose a button by name** under **Remote** to select one of 54 buttons.
+  To copy Back or a key missing from your remote, use **Everyday actions → Copy a button by name**.
 - Disable branded shortcuts such as Netflix, Prime Video, Disney+, Rakuten TV, or Alexa.
 - Open an installed app or play a video, audio file, or image from an HTTP or HTTPS URL.
 - Show the current app or input, resolution, refresh rate, and dynamic range when available.
@@ -154,7 +154,7 @@ webhook and knows its URL can trigger the automation. No Home Assistant access t
 
 ### Back up and restore mappings
 
-Open **Settings → Backup and restore**. Export overwrites
+In **Settings**, open **Backup and restore** under **Mapper**. Export overwrites
 `/var/lib/webosbrew/magic-mapper/mappings.json`. Copy the file to private storage over SSH
 before uninstalling. It can contain webhook URLs and headers. To restore, transfer a trusted
 backup to the same path with owner-only permissions and choose **Import mappings**.
@@ -319,15 +319,19 @@ process, so closing the editor leaves the mappings active.
 The mapper listens to Bluetooth and optionally IR. It forwards unmapped events to the TV, preserving
 press, repeat, release and synchronization events. On internal webOS 10 and later it selects the
 output device that preserves Back behavior. It checks the current app on conditional key presses.
-Use **View recent log** for sampled key codes, input sources and action results. Run
+In **Settings**, choose **View recent log** under **Mapper** to see sampled key codes, input
+sources and action results. Run
 `mapperctl diagnose` to check Python processes, LG Input Hook markers and Luma's startup hook.
 A marker can outlive a process. This check leaves other mappers untouched.
 
 ### Using the mapper from a launcher
 
-Luma builds with **Settings → System → Open Luma with** can use the installed mapper.
-`mapperctl luma-shortcut status` reports the assigned button. Pass a color or supported
-app button to move the shortcut, or `off` to remove it. The controller returns
+In Luma, open **Settings → Remote → Open Luma with** to assign a shortcut, or choose
+**Button Mapper** in the same section to edit mappings. On paired devices, open **Remote**.
+Earlier builds list **Open Luma with** under **System**.
+
+`mapperctl luma-shortcut status` reports the assigned button. Pass `home`, a color button or
+a supported app button to move the shortcut, or `off` to remove it. The controller returns
 `"button":"conflict"` if another mapping owns the button. If Luma already runs its own
 shortcut, turn it off before setting up Magic Mapper, then choose the button again.
 
@@ -474,8 +478,9 @@ The hook starts the native controller after Luma's `64-luma-home` hook. Starting
 moves an earlier `50-magic-mapper` or `70-magic-mapper` hook to the current name. The package keeps
 the previous controller entry points so older hooks can start the native mapper on upgrade.
 
-Uninstalling from the app stops the process, releases the exclusive input grab, removes the startup
-hook and state, and asks webOS to remove the application.
+In **Settings**, choose **Uninstall Magic Mapper** under **Maintenance**. Confirming stops the
+process, releases the exclusive input grab, removes the startup hook and state, and asks webOS
+to remove the application.
 
 ## Credits
 
