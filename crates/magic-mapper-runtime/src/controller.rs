@@ -206,6 +206,7 @@ fn luma_shortcut(store: &Store, value: Option<&str>) -> Result<Value> {
         "lg_channels",
         "rakuten",
         "alexa",
+        "home",
     ];
     let button = value.ok_or("Missing shortcut")?;
     if store.host_hook.is_none() && (!store.installed()? || !store.hooks.join(HOOK).is_file()) {

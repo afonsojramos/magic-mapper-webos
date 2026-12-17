@@ -386,7 +386,9 @@ fn luma_only_moves_its_own_shortcut() {
     p.ok(&["configure", &encode(manual.clone())]);
     let shortcut = |key| p.ok(&["luma-shortcut", key]);
     assert_eq!(shortcut("status"), json!({"ok":true,"button":"off"}));
-    assert_eq!(p.call(&["luma-shortcut", "home"])["ok"], false);
+    assert_eq!(p.call(&["luma-shortcut", "back"])["ok"], false);
+    assert_eq!(shortcut("home")["button"], "home");
+    assert_eq!(shortcut("status")["button"], "home");
     assert_eq!(shortcut("red")["button"], "red");
     assert_eq!(shortcut("blue")["button"], "conflict");
     assert_eq!(shortcut("netflix")["button"], "conflict");
