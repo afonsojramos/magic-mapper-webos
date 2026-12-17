@@ -792,6 +792,16 @@ fn shared_diagnostics_preserve_hooks_and_distinguish_stale_session_markers() {
     let hooks = p.0.join("init.d");
     fs::create_dir_all(&hooks).unwrap();
     assert!(!runtime.mapper_diagnostics().unwrap().detected());
+    let current = hooks.join("z-magic-mapper");
+    fs::write(
+        &current,
+        r#"APP_DIR=/media/developer/apps/usr/palm/applications/com.github.afonsojramos.magicmapper
+/usr/bin/python3 "$APP_DIR/runtime/mapperctl.py" start >/dev/null 2>&1
+"#,
+    )
+    .unwrap();
+    assert!(runtime.mapper_diagnostics().unwrap().unknown_startup);
+    fs::remove_file(current).unwrap();
     let marker = p.0.join("inputhook");
     fs::write(&marker, "session").unwrap();
     let report = runtime.mapper_diagnostics().unwrap();

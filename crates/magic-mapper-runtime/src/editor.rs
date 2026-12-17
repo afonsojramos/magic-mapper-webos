@@ -515,8 +515,17 @@ impl Model {
         self.discovery = None;
         self.busy = false;
         let pending_target = self.pending_target.take();
+        let checking = !self.launcher
+            && matches!(request, Request::Status)
+            && self.panels.first().is_some_and(|p| p.settings);
+        if checking {
+            self.diagnostics = None;
+        }
         let reply = match reply {
             Err(e) => {
+                if checking {
+                    self.show_diagnostics();
+                }
                 self.error = match e.as_str() {
                     "cancelled" => String::new(),
                     "timeout" => "No button detected. Try again.".to_string(),
@@ -540,7 +549,7 @@ impl Model {
         match request {
             Request::Status => {
                 self.piccap = reply["piccap"] == true;
-                if !self.launcher && self.panels.first().is_some_and(|p| p.settings) {
+                if checking {
                     self.show_diagnostics();
                 }
             }
