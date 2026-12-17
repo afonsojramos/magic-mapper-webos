@@ -16,6 +16,10 @@ const REPO: &str = "afonsojramos/magic-mapper-webos";
 // Old init scripts check for these paths before launching. Removing them
 // during an upgrade can cause the old hook to delete the mapping store.
 const SH: &str = r#"#!/bin/sh
+# Existing startup hooks already invoke this wrapper with just "start".
+if [ "$#" -eq 1 ] && [ "$1" = start ]; then
+  set -- boot
+fi
 exec "$(dirname "$0")/mapperctl" "$@"
 "#;
 const PY: &str = r#"import os, sys
@@ -195,4 +199,28 @@ fn release_preserves_published_tags() {
         release("1.1.1", None).unwrap(),
         ("1.1.1".into(), "v1.1.1".into())
     );
+}
+
+#[test]
+fn installed_hooks_use_boot_without_changing_other_commands() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let wrapper = dir.path().join("mapperctl.sh");
+    let controller = dir.path().join("mapperctl");
+    fs::write(&wrapper, SH).unwrap();
+    fs::write(&controller, "#!/bin/sh\necho \"$@\"\n").unwrap();
+    fs::set_permissions(&controller, fs::Permissions::from_mode(0o755)).unwrap();
+    for (args, expected) in [
+        (&["start"][..], "boot"),
+        (&["start", "diagnostics"][..], "start diagnostics"),
+        (&["stop"][..], "stop"),
+    ] {
+        let out = std::process::Command::new("sh")
+            .arg(&wrapper)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), expected);
+    }
 }

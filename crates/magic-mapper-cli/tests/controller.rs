@@ -828,3 +828,16 @@ fn shared_diagnostics_preserve_hooks_and_distinguish_stale_session_markers() {
     assert!(input.is_symlink());
     assert_eq!(fs::read_to_string(marker).unwrap(), "session");
 }
+
+#[test]
+fn boot_requires_installed_hook_and_keeps_interactive_start_separate() {
+    let p = Preview::new("boot");
+    assert_eq!(p.call(&["boot"])["ok"], false);
+    p.ok(&["install"]);
+    p.ok(&["stop"]);
+    assert_eq!(p.ok(&["boot"])["status"]["active"], true);
+    assert_eq!(p.ok(&["boot"])["started"], false);
+    p.ok(&["remove"]);
+    assert_eq!(p.call(&["boot"])["ok"], false);
+    assert!(!p.0.join("init.d/z-magic-mapper").exists());
+}

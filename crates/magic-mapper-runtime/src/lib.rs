@@ -49,7 +49,7 @@ impl Runtime {
         if self.0.host_hook.is_none() {
             return Err("Expected an embedded mapper".into());
         }
-        daemon::run(&self.0)
+        daemon::run(&self.0, false)
     }
 
     /// Connect to the native mapper on a rooted TV.
@@ -185,8 +185,8 @@ pub fn run_controller(preview: Option<PathBuf>, cmd: &str, value: Option<&str>) 
     if store.preview && cmd == "mapper-daemon" && value.is_none() {
         return Runtime::host(store, store::LUMA_HOOK)?.run_daemon();
     }
-    if cmd == "daemon" {
-        return daemon::run(&store);
+    if matches!(cmd, "daemon" | "boot-daemon") {
+        return daemon::run(&store, cmd == "boot-daemon");
     }
     let mut reply = controller::handle(&store, cmd, value)?;
     // Only the standalone editor requests a scan. Keep ordinary status polling
