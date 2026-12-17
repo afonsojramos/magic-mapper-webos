@@ -5,6 +5,7 @@
   "separate-pull-requests": true,
   "make-latest": false,
   "label": "autorelease: crate",
+  "always-update": true,
   "packages": {
     "crates/magic-mapper-core": {
       "component": "magic-mapper-core",

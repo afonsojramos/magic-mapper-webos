@@ -52,10 +52,19 @@ jobs:
           RUNTIME_SHA: ${{ steps.release.outputs['crates/magic-mapper-runtime--sha'] }}
           CRATE: ${{ inputs.crate }}
           VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
-          packages=$(jq -cn '
+          # A retry must publish the original release even if main has advanced.
+          ref=$GITHUB_SHA
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch && $PUBLISH == true ]]; then
+            [[ $CRATE =~ ^magic-mapper-(core|webos|runtime)$ ]]
+            [[ $VERSION =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+            ref=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$CRATE-v$VERSION" --jq .sha)
+          fi
+          packages=$(jq -cn --arg ref "$ref" '
             if env.GITHUB_EVENT_NAME == "workflow_dispatch" then
-              [{crate: env.CRATE, version: env.VERSION, ref: env.GITHUB_SHA}]
+              [{crate: env.CRATE, version: env.VERSION, ref: $ref}]
             else
               [{crate: "magic-mapper-core", version: env.CORE_VERSION, ref: env.CORE_SHA},
                {crate: "magic-mapper-webos", version: env.WEBOS_VERSION, ref: env.WEBOS_SHA},
