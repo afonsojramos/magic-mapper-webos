@@ -17,7 +17,7 @@ use std::{
 #[derive(Clone)]
 pub struct Tv {
     major: u32,
-    trace: Option<Arc<Mutex<Option<LunaCall>>>>,
+    trace: Option<Arc<Mutex<Trace>>>,
     stop: Arc<AtomicBool>,
     resolving: Arc<AtomicBool>,
 }
@@ -47,7 +47,7 @@ fn response(mut stream: &[u8]) -> Option<Value> {
                 stream = &stream[replies.byte_offset()..];
                 Some(value)
             }
-            Err(error) if error.is_eof() => return None,
+            Err(error) if error.is_eof() => return last,
             Err(_) => None,
         };
         let end = stream
@@ -88,7 +88,14 @@ pub fn luna_reply(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<Value> 
     parse_reply(success, stdout, stderr).0
 }
 
+#[derive(Default)]
+struct Trace {
+    call: Option<LunaCall>,
+    bluetooth_failed: bool,
+}
+
 struct LunaCall {
+    failure: Option<Error>,
     endpoint: &'static str,
     sizes: Option<(bool, usize, usize)>,
     code: Option<i64>,
@@ -138,19 +145,26 @@ impl Tv {
         Ok(Self::new(major, stop))
     }
     /// Run one operation with isolated diagnostics. Use fixed service methods.
-    /// On failure, include the last Luna call without payloads or service text.
+    /// On failure, include the relevant Luna call without payloads or service text.
     pub fn diagnose<T>(
         &self,
         operation: impl FnOnce(&Self) -> Result<T>,
     ) -> std::result::Result<T, String> {
-        let trace = Arc::new(Mutex::new(None));
+        let trace = Arc::new(Mutex::new(Trace::default()));
         let tv = Self {
             trace: Some(trace.clone()),
             ..self.clone()
         };
-        operation(&tv).map_err(|error| match trace.lock().unwrap().take() {
-            Some(call) if error != Error::Cancelled => call.describe(self.major, error),
-            _ => error.to_string(),
+        operation(&tv).map_err(|error| {
+            let trace = trace.lock().unwrap();
+            if !trace.bluetooth_failed
+                && error != Error::Cancelled
+                && let Some(call) = &trace.call
+                && call.failure.unwrap_or(Error::InvalidResponse) == error
+            {
+                return call.describe(self.major, error);
+            }
+            error.to_string()
         })
     }
 
@@ -174,11 +188,21 @@ impl Tv {
             Err(error) => (Err(error), None),
         };
         if let Some(trace) = &self.trace {
-            *trace.lock().unwrap() = Some(LunaCall {
-                endpoint,
-                sizes,
-                code,
-            });
+            let mut trace = trace.lock().unwrap();
+            // The CEC action always releases the key, even after a failed press.
+            // Its first error takes precedence over the release result.
+            if !trace
+                .call
+                .as_ref()
+                .is_some_and(|call| call.endpoint == endpoint && call.failure.is_some())
+            {
+                trace.call = Some(LunaCall {
+                    failure: result.as_ref().err().copied(),
+                    endpoint,
+                    sizes,
+                    code,
+                });
+            }
         }
         result
     }
@@ -350,6 +374,17 @@ impl Services for Tv {
     }
 
     fn toggle_bluetooth(&self) -> Result<bool> {
+        self.switch_bluetooth().inspect_err(|_| {
+            // The optional error toast cannot explain a local service failure.
+            if let Some(trace) = &self.trace {
+                trace.lock().unwrap().bluetooth_failed = true;
+            }
+        })
+    }
+}
+
+impl Tv {
+    fn switch_bluetooth(&self) -> Result<bool> {
         let systemd =
             fs::canonicalize("/sbin/init").is_ok_and(|p| p.to_string_lossy().contains("systemd"));
         if !systemd && !Path::new("/sbin/initctl").exists() {
@@ -474,5 +509,40 @@ fn diagnostics_are_scoped_and_exclude_service_text() {
     assert_eq!(
         tv.diagnose::<()>(|_| Err(Error::Missing)),
         Err(Error::Missing.to_string())
+    );
+}
+
+#[test]
+fn keep_the_original_failure_across_cleanup() {
+    let tv = Tv::new(4, Default::default());
+    let reply = |body: &[u8]| {
+        Ok(process::Output {
+            success: true,
+            stdout: body.to_vec(),
+            stderr: vec![],
+        })
+    };
+    let reason = tv
+        .diagnose(|t| {
+            let down = t.finish_query(
+                "sendKeyEvent",
+                reply(br#"{"returnValue":false,"errorCode":-42}"#),
+            );
+            let up = t.finish_query("sendKeyEvent", reply(br#"{"returnValue":true}"#));
+            down.and(up)
+        })
+        .unwrap_err();
+    assert!(reason.contains("errorCode=-42"));
+    let reason = tv
+        .diagnose::<()>(|t| {
+            t.trace.as_ref().unwrap().lock().unwrap().bluetooth_failed = true;
+            let _ = t.finish_query("createToast", Err(Error::Rejected));
+            Err(Error::Rejected)
+        })
+        .unwrap_err();
+    assert_eq!(reason, Error::Rejected.to_string());
+    assert_eq!(
+        luna_reply(true, b"{\"returnValue\":false}\nlog {", b""),
+        Err(Error::Rejected)
     );
 }
