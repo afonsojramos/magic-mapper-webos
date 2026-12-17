@@ -73,7 +73,15 @@ impl Preview<'_> {
                 "prime":{"function":"launch_app","inputs":{"app_id":"cdp-30","app_title":"Plex"}}
             }))?,
         )?;
-        self.ui(&["up,ok,expect=Settings,ok,expect=Settings,back", HOME])?;
+        self.ui(&[
+            "up,ok,expect=Settings",
+            &capture("setup"),
+            "ok,expect=Settings",
+            &capture("settings"),
+            "click=1300:830,expect=Settings,click=1300:900,expect=Uninstall Magic Mapper?",
+            "left,up,right,expect=What the mapper sees,left,left",
+            HOME,
+        ])?;
         let state = self.status()?;
         check("import Netflix", &state["config"]["netflix"], "disabled")?;
         check("install", &state["installed"], true)?;
@@ -116,7 +124,7 @@ impl Preview<'_> {
 
         self.ui(&[
             "click=1790:84,expect=Settings,down,ok,up,right,ok,expect=Settings",
-            "ok,expect=Settings,down,down,down,right,expect=What the mapper sees",
+            "ok,expect=Settings,down,down,down,down,down,right,expect=What the mapper sees",
             "back,down,ok,expect=Uninstall Magic Mapper?,back,back",
             HOME,
         ])?;
@@ -136,7 +144,7 @@ impl Preview<'_> {
         if state["config"].get("alexa").is_some() {
             return Err("Alexa mapping still present after removal".into());
         }
-        self.ui(&["up,ok,down,down,ok,back", HOME, "down,ok", HOME])?;
+        self.ui(&["up,ok,down,down,down,ok,back", HOME, "down,ok", HOME])?;
         check("restart mapper", &self.status()?["active"], true)?;
 
         self.ui(&[
@@ -158,7 +166,7 @@ impl Preview<'_> {
             }),
         )?;
         self.ui(&[
-            "up,ok,down,down,down,down,down,ok,expect=Choose a button",
+            "up,ok,down,down,ok,expect=Choose a button",
             "ok,expect=What should it do?,ok,down,down,down,down,ok,expect=Copy a button,down,ok",
             HOME,
         ])?;
@@ -183,7 +191,7 @@ impl Preview<'_> {
         )?;
         self.catalog()?;
         let original = self.status()?["config"].clone();
-        let backup = "up,ok,down,down,down,down,down,down,ok,expect=Mapping backup";
+        let backup = "up,ok,down,down,down,down,ok,expect=Mapping backup";
         self.ui(&[
             backup,
             "ok,expect=Mapping backup",
@@ -235,7 +243,7 @@ impl Preview<'_> {
             HOME,
         ])?;
         check("import snapshot", &self.status()?["config"], original)?;
-        self.ui(&["up,ok,down,down,down,down,ok,down,ok"])?;
+        self.ui(&["up,ok,down,down,down,down,down,down,ok,down,ok"])?;
         let state = self.status()?;
         check("uninstall", &state["installed"], false)?;
         check("clear mappings", &state["config"], json!({}))?;

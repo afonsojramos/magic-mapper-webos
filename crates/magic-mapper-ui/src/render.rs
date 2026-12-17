@@ -1,4 +1,4 @@
-use crate::model::{HOME_ROWS, Model, Op, PANEL_ROWS, text};
+use crate::model::{HOME_ROWS, Model, Op, PANEL_ROWS, Request, text};
 use fontdue::{Font, Metrics};
 use sdl2::{
     pixels::{Color, PixelFormatEnum},
@@ -225,6 +225,49 @@ impl<'a> Display<'a> {
         }
         self.rect(r, if focus { WHITE } else { normal })
     }
+    fn sliders(&mut self, x: i32, y: i32, ink: Color) -> DrawResult {
+        self.canvas.set_draw_color(ink);
+        for (dy, offset) in [(-8, -5), (0, 5), (8, -2)] {
+            self.canvas.draw_line((x, y + dy), (x + 24, y + dy))?;
+            self.canvas
+                .fill_rect(Rect::new(x + 9 + offset, y + dy - 3, 6, 6))?;
+        }
+        Ok(())
+    }
+
+    // Headings are painted outside the row hit boxes and never receive focus.
+    fn settings_heading(&mut self, op: &Op, y: i32) -> DrawResult {
+        let title = match op {
+            Op::Request(Request::Settings(_)) => {
+                self.rect(Rect::new(1269, y - 12, 14, 24), LIME)?;
+                self.rect(Rect::new(1271, y - 10, 10, 20), PANEL)?;
+                self.rect(Rect::new(1273, y - 8, 6, 5), LIME)?;
+                for x in [1273, 1277] {
+                    for dy in [1, 5] {
+                        self.rect(Rect::new(x, y + dy, 2, 2), LIME)?;
+                    }
+                }
+                "REMOTE"
+            }
+            Op::Request(Request::Install | Request::Start | Request::Stop) => {
+                self.sliders(1264, y, LIME)?;
+                "MAPPER"
+            }
+            Op::Uninstall => {
+                self.rect(Rect::new(1268, y - 5, 16, 16), LIME)?;
+                self.rect(Rect::new(1270, y - 5, 12, 14), PANEL)?;
+                for x in [1273, 1277] {
+                    self.rect(Rect::new(x, y - 2, 2, 9), LIME)?;
+                }
+                self.rect(Rect::new(1266, y - 8, 20, 2), LIME)?;
+                self.rect(Rect::new(1273, y - 11, 6, 2), LIME)?;
+                "MAINTENANCE"
+            }
+            _ => return Ok(()),
+        };
+        self.line(title, (1302, y + 6), 500, 17, true, LIME)
+    }
+
     fn home(&mut self, model: &Model) -> DrawResult {
         self.rect(Rect::new(96, 62, 44, 44), LIME)?;
         self.center("M", Rect::new(96, 62, 44, 44), 24, true, DARK)?;
@@ -250,14 +293,7 @@ impl<'a> Display<'a> {
         self.line(state, (x, 91), 200, 18, false, MUTE)?;
         let hot = model.focus == 0;
         self.button(0, Rect::new(1768, 56, 56, 56), hot, SURFACE)?;
-        // Draw the settings symbol independently of the installed font coverage.
-        let ink = if hot { DARK } else { WHITE };
-        self.canvas.set_draw_color(ink);
-        for (y, offset) in [(76, -5), (84, 5), (92, -2)] {
-            self.canvas.draw_line((1784, y), (1808, y))?;
-            self.canvas
-                .fill_rect(Rect::new(1793 + offset, y - 3, 6, 6))?;
-        }
+        self.sliders(1784, 84, if hot { DARK } else { WHITE })?;
         self.line("Remote buttons", (96, 209), 1300, 52, true, WHITE)?;
         let count = model.main.len() - 2;
         self.line(
@@ -372,10 +408,29 @@ impl<'a> Display<'a> {
             p.rows.first().map(|r| &r.op),
             Some(Op::Categories | Op::ConfirmReplacement)
         ) && matches!(p.rows.get(1).map(|r| &r.op), Some(Op::Gesture(1)));
-        let mut y = if p.hint.is_empty() { 202 } else { 286 };
+        let settings = matches!(
+            p.rows.first().map(|r| &r.op),
+            Some(Op::Request(Request::Install | Request::Settings(_)))
+        );
+        let mut y = if settings {
+            166
+        } else if p.hint.is_empty() {
+            202
+        } else {
+            286
+        };
         for (i, row) in p.rows.iter().enumerate().skip(start).take(PANEL_ROWS) {
-            if i > start
-                && (matches!(row.op, Op::Rules | Op::Backup | Op::Save)
+            if settings
+                && (i == 0
+                    || matches!(
+                        row.op,
+                        Op::Request(Request::Start | Request::Stop) | Op::Uninstall
+                    ))
+            {
+                self.settings_heading(&row.op, y + 24)?;
+                y += 50;
+            } else if i > start
+                && (matches!(row.op, Op::Rules | Op::Save)
                     || matches!(row.op, Op::Gesture(1))
                         && matches!(p.rows[i - 1].op, Op::Category(_)))
             {
@@ -385,7 +440,7 @@ impl<'a> Display<'a> {
             let focus = i == p.focus;
             let fg = if focus { DARK } else { WHITE };
             let sub = if focus { LINE } else { MUTE };
-            let rect = Rect::new(1264, y, 592, 88);
+            let rect = Rect::new(1264, y, 592, if settings { 84 } else { 88 });
             self.button(i, rect, focus, PANEL)?;
             self.line(
                 &row.title,
@@ -419,9 +474,9 @@ impl<'a> Display<'a> {
                 self.line("›", (1812, y + 52), 32, 26, false, sub)?;
             }
             if !focus {
-                self.rect(Rect::new(1264, y + 87, 592, 1), LINE)?;
+                self.rect(Rect::new(1264, rect.bottom() - 1, 592, 1), LINE)?;
             }
-            y += 94;
+            y = rect.bottom() + 6;
         }
         self.line(
             "Back   Return      OK   Select",
