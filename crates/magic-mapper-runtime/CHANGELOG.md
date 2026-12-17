@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.3](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.3.2...magic-mapper-runtime-v1.3.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **runtime:** make detailed Luna diagnostics opt-in ([#48](https://github.com/afonsojramos/magic-mapper-webos/issues/48)) ([7c3ebab](https://github.com/afonsojramos/magic-mapper-webos/commit/7c3ebab0cb43142fa2fc99e43956e83d5e785886))
+
 ## [1.3.2](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.3.1...magic-mapper-runtime-v1.3.2) (2026-12-17)
 
 
