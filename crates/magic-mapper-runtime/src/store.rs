@@ -185,42 +185,47 @@ impl Store {
         }
         Ok(serde_json::from_value(read(&self.path(SETTINGS))?)?)
     }
-    fn inspect_hook(&self, name: &str) -> Result<Hook> {
+    pub(crate) fn hook_script(&self, name: &str) -> Result<Option<String>> {
         let path = self.hooks.join(name);
-        // A dangling symlink occupies the name too. Never follow a hook
-        // outside init.d or try to read a pipe as a startup script.
+        // A non-regular or invalid script occupies the name but can never
+        // pass a signature check. Do not open devices or follow symlinks.
         match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Hook::Missing),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
-            Ok(meta) if !meta.is_file() || meta.len() > LIMIT => return Ok(Hook::Foreign),
+            Ok(meta) if !meta.is_file() || meta.len() > LIMIT => return Ok(Some(String::new())),
             Ok(_) => {}
         }
-        let bytes = fs::read(path)?;
-        let Ok(script) = std::str::from_utf8(&bytes) else {
-            return Ok(Hook::Foreign);
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        Ok(Some(if bytes.len() as u64 > LIMIT {
+            String::new()
+        } else {
+            String::from_utf8(bytes).unwrap_or_default()
+        }))
+    }
+
+    pub(crate) fn native_hook(&self, script: &str) -> bool {
+        // Both the original Python hook and the native hook set APP_DIR.
+        let app = format!("APP_DIR=/media/developer/apps/usr/palm/applications/{ID}");
+        script.lines().any(|line| line == app)
+            && script.lines().any(|line| {
+                !line.trim_start().starts_with('#')
+                    && (line.contains(r#""$APP_DIR/runtime/mapperctl.py" start"#)
+                        || line.contains(r#""$APP_DIR/runtime/mapperctl.sh" start"#))
+            })
+    }
+    fn inspect_hook(&self, name: &str) -> Result<Hook> {
+        let Some(script) = self.hook_script(name)? else {
+            return Ok(Hook::Missing);
         };
         let owned = if name == "start_magic_mapper" {
-            // Upstream added a supervisor after the original Python-only hook.
-            let has_line = |expected: &str| script.lines().any(|line| line.trim() == expected);
-            let loop_script = has_line("SCRIPT=/home/root/magic_mapper.py")
-                && has_line(r#""$PYTHON" -u "$SCRIPT" &"#)
-                && has_line(r#"nohup "$0" run >> "$LOG" 2>&1 &"#);
-            loop_script
-                || script.lines().map(str::trim).any(|line| {
-                    let command = line.strip_prefix("nohup ").unwrap_or(line);
-                    let mut args = command.split_whitespace();
-                    matches!(args.next(), Some("/usr/bin/python" | "/usr/bin/python3"))
-                        && args.find(|arg| *arg != "-u") == Some("/home/root/magic_mapper.py")
-                })
+            crate::diagnostics::startup_mapper(name, &script).is_some()
         } else {
-            // Both the original Python hook and the native hook set APP_DIR.
-            let app = format!("APP_DIR=/media/developer/apps/usr/palm/applications/{ID}");
-            script.lines().any(|line| line == app)
-                && script.lines().any(|line| {
-                    !line.trim_start().starts_with('#')
-                        && (line.contains(r#""$APP_DIR/runtime/mapperctl.py" start"#)
-                            || line.contains(r#""$APP_DIR/runtime/mapperctl.sh" start"#))
-                })
+            self.native_hook(&script)
         };
         Ok(if owned { Hook::Owned } else { Hook::Foreign })
     }
