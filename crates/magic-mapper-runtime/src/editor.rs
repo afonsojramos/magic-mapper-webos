@@ -530,6 +530,14 @@ impl Model {
         }
         let reply = match reply {
             Err(e) => {
+                if matches!(request, Request::Uninstall) {
+                    // The service can refuse removal after the daemon has stopped.
+                    self.panels.clear();
+                    self.status = Value::Null;
+                    self.rebuild();
+                    self.select_home(1);
+                    self.request(Request::Status);
+                }
                 if checking {
                     self.show_diagnostics();
                 }
@@ -1226,6 +1234,27 @@ mod tests {
             Ok(json!({"status":{"installed":true, "active":true, "config":config}})),
         );
         m
+    }
+
+    #[test]
+    fn failed_uninstall_refreshes_the_stopped_mapper() {
+        let mut m = model(json!({}));
+        m.settings();
+        m.complete(Request::Uninstall, Err("TV refused removal".into()));
+        assert!(m.panels.is_empty());
+        assert!(matches!(m.next.take(), Some(Request::Status)));
+        m.complete(
+            Request::Status,
+            Ok(json!({"status":{"installed":true, "active":false}})),
+        );
+        assert_eq!(m.error, "TV refused removal");
+        assert!(matches!(m.main[1].op, Op::Request(Request::Start)));
+        m.settings();
+        assert!(
+            m.rows()
+                .iter()
+                .any(|r| matches!(r.op, Op::Request(Request::Start)))
+        );
     }
 
     #[test]
