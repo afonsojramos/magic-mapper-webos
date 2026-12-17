@@ -165,7 +165,7 @@ fn back_restores_the_parent_gesture_and_app_context() {
     choose(
         &mut m,
         &[
-            "Change action",
+            "Single press",
             "Picture & screen",
             "Turn the screen off",
             "Save action",
@@ -225,7 +225,7 @@ fn home_assistant_needs_a_webhook_id_before_saving_or_testing() {
         let mut m = open(json!("disabled"));
         choose(
             &mut m,
-            &["Change action", "Devices & automation", "Home Assistant"],
+            &["Single press", "Devices & automation", "Home Assistant"],
         );
         for suffix in ["", "?x=42", "#tag", "/", "  "] {
             m.inputs["url"] = json!(format!(
@@ -270,4 +270,102 @@ fn app_rules_show_only_saved_default_actions() {
     let mut m = open(json!([specific,{"appId":"!","function":"screen_off"}]));
     choose(&mut m, &["App rules", "Default action"]);
     assert_eq!(m.panels.last().unwrap().title, "Default action");
+}
+
+#[test]
+fn standalone_gesture_overview_keeps_custom_rules_guarded() {
+    let mut m =
+        open(json!({"short":[{"function":"screen_off","appId":"youtube"}],"double":"disabled"}));
+    assert!(m.panels.last().unwrap().hint.is_empty());
+    assert_eq!(
+        m.rows()
+            .iter()
+            .map(|r| r.title.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Single press",
+            "Long press",
+            "Double press",
+            "App rules",
+            "Restore default action"
+        ]
+    );
+    assert_eq!(m.rows()[1].detail, "Not set");
+    assert_eq!(m.rows()[2].detail, describe(&json!("disabled")));
+    assert!(m.rows()[3..].iter().all(|r| r.detail.is_empty()));
+    m.move_focus(1, 0);
+    assert_eq!(m.panels.last().unwrap().title, "Replace custom rule?");
+    m.move_focus(-1, 0);
+    m.select(4);
+    m.move_focus(1, 0);
+    m.select(1);
+    m.move_focus(1, 0);
+    assert!(m.next.is_none());
+    m.move_focus(-1, 0);
+    assert_eq!(m.selection(), 4);
+}
+
+#[test]
+fn standalone_backup_keeps_focus_and_checks_the_reviewed_digest() {
+    let mut m = open(json!("disabled"));
+    m.back();
+    m.status["configDigest"] = json!("old");
+    m.select(0);
+    m.move_focus(1, 0);
+    m.move_focus(1, 0);
+    assert!(m.next.is_none());
+    choose(&mut m, &["Backup and restore"]);
+    assert_eq!(m.rows().len(), 2);
+    m.activate();
+    let export = m.next.take().unwrap();
+    m.complete(export, Ok(json!({})));
+    assert!(m.rows()[0].title.ends_with("Saved mappings.json"));
+    m.select(1);
+    m.activate();
+    let import = m.next.take().unwrap();
+    assert!(matches!(&import,Request::Import(d) if d=="old"));
+    m.complete(
+        import,
+        Ok(json!({"status":{"configDigest":"new","installed":true}})),
+    );
+    assert_eq!(m.selection(), 1);
+    assert!(m.rows()[1].title.ends_with("Mappings imported"));
+    assert!(m.rows()[1].detail.contains("Replace all"));
+    m.activate();
+    let failed = m.next.take().unwrap();
+    m.complete(failed, Err("Invalid mappings.json file.".into()));
+    assert_eq!(m.rows()[1].title, "Import mappings");
+    assert_eq!(m.error, "Invalid mappings.json file.");
+    m.activate();
+    let retry = m.next.take().unwrap();
+    assert!(matches!(&retry,Request::Import(d) if d=="new"));
+    m.complete(retry, Ok(json!({"stale":true})));
+    assert!(m.panels.is_empty());
+    assert!(m.toast.contains("Review"));
+}
+
+#[test]
+fn copying_a_button_requires_ok_to_arm_target_capture() {
+    let mut m = open(json!("disabled"));
+    choose(&mut m, &["Single press", "Everyday actions"]);
+    m.select(
+        m.rows()
+            .iter()
+            .position(|row| matches!(&row.op,Op::Choose(id) if id=="press_button"))
+            .unwrap(),
+    );
+    m.move_focus(1, 0);
+    assert!(m.next.is_none() && m.discovery.is_none());
+    m.activate();
+    assert!(matches!(m.next, Some(Request::Discover { target: true })));
+}
+
+#[test]
+fn restoring_one_of_several_presses_identifies_the_affected_gesture() {
+    let mut m = open(json!({"short":"disabled","long":"disabled"}));
+    choose(&mut m, &["Restore default action"]);
+    assert!(m.panels.last().unwrap().eyebrow.contains("SINGLE PRESS"));
+    assert!(m.next.is_none());
+    choose(&mut m, &["Restore default action"]);
+    assert_eq!(binding(&mut m), json!({"long":"disabled"}));
 }

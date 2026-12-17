@@ -212,6 +212,48 @@ impl Model {
         } else {
             GESTURES[index].1.into()
         };
+        let eyebrow = if index == 0 {
+            code(&self.source)
+                .map(|n| format!("Key {n}"))
+                .unwrap_or_else(|| "Remote button".into())
+        } else {
+            label(&self.source)
+        };
+        if index == 0 && !self.launcher {
+            let mut rows = Vec::new();
+            for (i, &(key, name, _)) in GESTURES.iter().enumerate() {
+                let action = gesture(binding, key);
+                let detail = if action.is_null() {
+                    "Not set".into()
+                } else {
+                    describe(action)
+                };
+                let op = if i != 0 {
+                    Op::Gesture(i)
+                } else if custom {
+                    Op::ConfirmReplacement
+                } else {
+                    Op::Categories
+                };
+                rows.push(Row::new(name, detail, op));
+            }
+            rows.push(Row::new("App rules", "", Op::Rules));
+            if !value.is_null() {
+                rows.push(Row::new(
+                    "Restore default action",
+                    "",
+                    if custom || binding.get("long").is_some() || binding.get("double").is_some() {
+                        Op::ConfirmRestore
+                    } else {
+                        Op::Restore
+                    },
+                ));
+            }
+            let mut panel = Panel::new(&eyebrow, &title, "", rows);
+            panel.scope = Some(scope);
+            self.panels.push(panel);
+            return;
+        }
         let hint = if value.is_null() {
             "Single press uses the original button.".into()
         } else {
@@ -244,13 +286,6 @@ impl Model {
             ));
         }
         self.extra_rows(&mut rows, &scope, !custom);
-        let eyebrow = if index == 0 {
-            code(&self.source)
-                .map(|n| format!("Key {n}"))
-                .unwrap_or_else(|| "Remote button".into())
-        } else {
-            label(&self.source)
-        };
         let mut panel = Panel::new(&eyebrow, &title, &hint, rows);
         panel.scope = Some(scope);
         self.panels.push(panel);
