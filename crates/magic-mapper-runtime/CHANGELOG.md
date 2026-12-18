@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.3.4...magic-mapper-runtime-v1.4.0) (2026-12-18)
+
+
+### Features
+
+* **runtime:** add Previous, Next, Play/Pause, Mute and Inputs to the button picker ([#57](https://github.com/afonsojramos/magic-mapper-webos/issues/57)) ([9d64941](https://github.com/afonsojramos/magic-mapper-webos/commit/9d649411465dea54f6aca39b9aab83dbc959c137))
+
 ## [1.3.4](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.3.3...magic-mapper-runtime-v1.3.4) (2026-12-18)
 
 
