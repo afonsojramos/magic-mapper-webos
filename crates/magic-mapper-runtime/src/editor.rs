@@ -35,9 +35,27 @@ pub fn text(v: &Value) -> &str {
 pub fn list(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
+
+// Keep the IDs used by discovery and older backups. A new storage name
+// would make existing mappings for these keys unreadable.
+const NUMERIC_BUTTONS: &[(&str, &str)] = &[
+    ("code_113", "Mute"),
+    ("code_164", "Play/Pause"),
+    ("code_241", "Inputs"),
+    ("code_813", "Previous"),
+    ("code_814", "Next"),
+];
+
+fn numeric_label(button: &str) -> Option<&'static str> {
+    NUMERIC_BUTTONS
+        .iter()
+        .find(|(id, _)| *id == button)
+        .map(|&(_, label)| label)
+}
+
 pub fn label(button: &str) -> String {
     if let Some(raw) = button.strip_prefix("code_") {
-        return format!("Key {raw}");
+        return numeric_label(button).map_or_else(|| format!("Key {raw}"), String::from);
     }
     match button {
         "..." => "More actions",
@@ -631,7 +649,7 @@ impl Model {
                     _ => "Remote",
                 };
                 let detected = format!("Key {number} · {source}");
-                let named = !key.starts_with("code_");
+                let named = !key.starts_with("code_") || numeric_label(key).is_some();
                 self.picked(key, target);
                 if target && self.error.is_empty() {
                     // Target discovery immediately saves, so retain the result for the receipt.
@@ -878,9 +896,14 @@ impl Model {
         self.panels.push(panel);
     }
     fn buttons(&mut self, target: bool) {
+        let numeric = NUMERIC_BUTTONS
+            .iter()
+            .filter_map(|&(id, _)| Some((code(id)?, id)));
         let mut rows: Vec<_> = BUTTONS
             .iter()
-            .map(|&(code, key)| Row::new(label(key), format!("Key {code}"), Op::Pick(key, target)))
+            .copied()
+            .chain(numeric)
+            .map(|(code, key)| Row::new(label(key), format!("Key {code}"), Op::Pick(key, target)))
             .collect();
         rows.sort_by(|a, b| a.title.cmp(&b.title));
         let (title, hint) = if target {
@@ -1515,6 +1538,62 @@ mod tests {
                 && !row.detail.is_empty()
         ));
         assert_eq!(m.status["config"]["red"]["inputs"]["media_type"], "video");
+    }
+
+    #[test]
+    fn color_buttons_can_copy_tv_and_playback_controls_by_name() {
+        for (color, title, id, number) in [
+            ("red", "Previous", "code_813", 813),
+            ("green", "Play", "play", 207),
+            ("yellow", "Pause", "pause", 119),
+            ("blue", "Next", "code_814", 814),
+            ("red", "Mute", "code_113", 113),
+            ("green", "Play/Pause", "code_164", 164),
+            ("blue", "Inputs", "code_241", 241),
+        ] {
+            let mut m = model(json!({}));
+            m.picked(color, false);
+            m.buttons(true);
+            let index = m
+                .rows()
+                .iter()
+                .position(|row| row.title == title)
+                .unwrap_or_else(|| panic!("missing {title}"));
+            assert_eq!(m.rows()[index].detail, format!("Key {number}"));
+            m.select(index);
+            m.activate();
+            let Some(Request::Configure(edit)) = m.next else {
+                panic!("expected to save {color}");
+            };
+            assert_eq!(edit["key"], color);
+            assert_eq!(
+                edit["binding"],
+                json!({"function":"press_button","inputs":{"button":id}})
+            );
+            assert_eq!(describe(&edit["binding"]), format!("Acts like {title}"));
+            assert_eq!(code(id), Some(number));
+        }
+    }
+
+    #[test]
+    fn discovered_numeric_buttons_match_their_saved_bindings() {
+        for &(id, title) in NUMERIC_BUTTONS {
+            let number = code(id).unwrap();
+            let mut m = model(json!({}));
+            m.complete(
+                Request::Discover { target: false },
+                Ok(json!({"button":id,"code":number,"source":"ir"})),
+            );
+            assert!(m.panels.last().unwrap().hint.contains(title));
+
+            let mut m = model(json!({id:"disabled"}));
+            m.buttons(false);
+            let i = m.rows().iter().position(|r| r.title == title).unwrap();
+            m.select(i);
+            m.activate();
+            assert_eq!(m.panels.last().unwrap().title, title);
+            assert_eq!(m.source, id);
+        }
     }
 
     #[test]
