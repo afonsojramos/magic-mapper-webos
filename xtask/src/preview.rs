@@ -123,6 +123,7 @@ impl Preview<'_> {
             "ok,expect=Settings",
             &capture("settings"),
             "click=1300:840,expect=Settings,click=1300:900,expect=Uninstall Magic Mapper?",
+            &capture("uninstall"),
             "left,up,right,expect=Startup and conflicts,left,up,right,expect=What the mapper sees,left,left",
             HOME,
         ])?;
@@ -303,8 +304,20 @@ impl Preview<'_> {
             saved.clone(),
         )?;
         self.ui(&["ok", HOME])?;
-        check("reenable", &self.status()?["config"], saved)?;
-        self.ui(&["up,ok,down,down,down,down,down,down,down,ok,down,ok"])?;
+        check("reenable", &self.status()?["config"], saved.clone())?;
+        let luma = self
+            .0
+            .join("media/developer/apps/usr/palm/applications/com.ecklf.luma");
+        fs::create_dir_all(&luma)?;
+        let uninstall =
+            "up,ok,down,down,down,down,down,down,down,ok,expect=Uninstall Magic Mapper?,down,ok";
+        self.ui(&[uninstall])?;
+        let shared = self.status()?;
+        check("standalone removed", &shared["installed"], false)?;
+        check("preserve Luma mappings", &shared["config"], saved)?;
+        fs::remove_dir(&luma)?;
+        self.ui(&["ok", HOME])?;
+        self.ui(&[uninstall])?;
         let state = self.status()?;
         check("uninstall", &state["installed"], false)?;
         check("clear mappings", &state["config"], json!({}))?;

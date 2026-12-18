@@ -32,6 +32,12 @@ runs its child. The host manages the hook. [Runtime::install] is reserved for th
 standalone app. To release ownership, call [Runtime::stop] and remove your hook.
 The next host can reuse the mappings and settings.
 
+If your launcher shares mappings with the standalone app, package an empty file named
+`magic-mapper-runtime` next to your launcher's `appinfo.json`. The standalone uninstaller
+and its boot check use this file to keep the shared data while your app is installed,
+even when your startup hook is disabled. Luma is recognized by its app ID, `com.ecklf.luma`.
+The check never executes or reads the marker's contents.
+
 ## Connect to the standalone app
 
 ```no_run

@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod cleanup;
 mod controller;
 mod daemon;
 pub mod diagnostics;

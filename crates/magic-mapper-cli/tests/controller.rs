@@ -115,6 +115,85 @@ fn legacy_install_configure_restart_and_remove() {
 }
 
 #[test]
+fn uninstall_keeps_mappings_for_an_installed_but_disabled_luma() {
+    let p = Preview::new("uninstall-shared");
+    let app =
+        p.0.join("media/developer/apps/usr/palm/applications/com.ecklf.luma");
+    fs::create_dir_all(&app).unwrap();
+    p.ok(&["install"]);
+    let mappings = json!({"blue":"disabled"});
+    p.ok(&["configure", &encode(mappings.clone())]);
+    p.ok(&["export"]);
+    p.ok(&["uninstall"]);
+    assert!(!p.0.join("init.d/z-magic-mapper").exists());
+    assert_eq!(p.ok(&["status"])["status"]["config"], mappings);
+    assert!(p.0.join("settings.json").exists());
+    assert!(p.0.join("mappings.json").exists());
+}
+
+#[test]
+fn disabling_startup_keeps_only_the_cleanup_check() {
+    let p = Preview::new("uninstall-disabled");
+    p.ok(&["install"]);
+    // An upgrade can go directly from a pre-cleanup installation to Disable.
+    fs::remove_file(p.0.join("init.d/zz-magic-mapper-cleanup")).unwrap();
+    fs::remove_file(p.0.join("cleanup-roots")).unwrap();
+    let actions = p.ok(&["status", "diagnostics"]);
+    p.ok(&[
+        "change-startup",
+        actions["startupActions"][0]["digest"].as_str().unwrap(),
+    ]);
+    assert!(!p.0.join("init.d/z-magic-mapper").exists());
+    assert!(p.0.join("init.d/zz-magic-mapper-cleanup").is_file());
+    assert!(p.0.join("config.json").exists());
+    p.ok(&["uninstall"]);
+    assert!(!p.0.join("config.json").exists());
+    assert!(!p.0.join("init.d/zz-magic-mapper-cleanup").exists());
+}
+
+#[test]
+fn uninstall_waits_for_optional_app_storage_and_recognizes_other_launchers() {
+    let p = Preview::new("other-app-storage");
+    let root = p.0.join("media/cryptofs/apps/usr/palm/applications");
+    let app = root.join("other.launcher");
+    fs::create_dir_all(&app).unwrap();
+    let marker = app.join("magic-mapper-runtime");
+    fs::write(&marker, "").unwrap();
+    p.ok(&["install"]);
+    p.ok(&["uninstall"]);
+    assert!(p.0.join("config.json").exists());
+    fs::rename(&root, p.0.join("offline")).unwrap();
+    p.ok(&["install"]);
+    p.ok(&["uninstall"]);
+    assert!(p.0.join("config.json").exists());
+    fs::rename(p.0.join("offline"), &root).unwrap();
+    fs::remove_file(&marker).unwrap();
+    p.ok(&["install"]);
+    p.ok(&["uninstall"]);
+    assert!(!p.0.join("config.json").exists());
+    assert!(app.is_dir());
+}
+
+#[test]
+fn uncertain_cleanup_never_blocks_the_mapper_or_deletes_data() {
+    let p = Preview::new("cleanup-conflict");
+    let check = p.0.join("init.d/zz-magic-mapper-cleanup");
+    fs::create_dir(p.0.join("init.d")).unwrap();
+    fs::write(&check, "foreign").unwrap();
+    p.ok(&["install"]);
+    p.ok(&["uninstall"]);
+    assert_eq!(fs::read(&check).unwrap(), b"foreign");
+    assert!(p.0.join("config.json").exists());
+    fs::remove_file(&check).unwrap();
+    p.ok(&["install"]);
+    fs::write(p.0.join("cleanup-roots"), "broken").unwrap();
+    p.ok(&["restart"]);
+    p.ok(&["uninstall"]);
+    assert!(p.0.join("config.json").exists());
+    assert!(check.is_file());
+}
+
+#[test]
 fn discovery_uses_the_running_mapper_and_suppresses_actions() {
     let p = Preview::new("discovery");
     assert_eq!(p.call(&["discover", "a"])["ok"], false);

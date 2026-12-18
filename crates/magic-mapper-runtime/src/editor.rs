@@ -774,7 +774,7 @@ impl Model {
                     if self.launcher {
                         "Import existing mappings and start at boot."
                     } else {
-                        "Run as root now and at every startup."
+                        "Run as root and check for removal at startup."
                     },
                     Op::Request(Request::Install),
                 ),
@@ -1221,7 +1221,7 @@ impl Model {
             Op::Uninstall => self.panels.push(Panel::new(
                 "Magic Mapper",
                 "Uninstall Magic Mapper?",
-                "This removes the app, all mappings and the boot hook.",
+                "Mappings are deleted when the last compatible app is removed.",
                 vec![
                     Row::new("Cancel", "", Op::Back),
                     Row::new(

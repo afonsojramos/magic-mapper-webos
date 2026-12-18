@@ -363,8 +363,8 @@ again before uninstalling. A session marker can outlast the app that created it.
 ### Using the mapper from a launcher
 
 In [Luma](https://github.com/ecklf/lg-luma) builds with the built-in mapper, open
-**Settings → Remote** on the TV or a paired device. Back up your mappings
-before uninstalling the standalone app to switch to Luma. Choose **Set up mapper**.
+**Settings → Remote** on the TV or a paired device. Install Luma before removing
+the standalone app so Luma can keep your mappings. Choose **Set up mapper**.
 Once it runs, choose **Open Luma with** to assign a shortcut or **Map Button** to map a key.
 When the capture dialog appears, press the button you want to change.
 To switch back, stop the built-in mapper under **Remote → Settings** first.
@@ -529,9 +529,20 @@ to cancel the wait. The package keeps
 the previous controller entry points so older hooks can start the native mapper on upgrade.
 
 In **Settings**, choose **Uninstall Magic Mapper** under **Maintenance**. Confirming stops the
-mapper and asks webOS to remove the app. The controller waits for webOS to accept the
-request before deleting the startup hook and saved mappings. If webOS refuses the request,
-choose **Start mapper** to resume using your mappings.
+mapper and asks webOS to remove the app. If webOS refuses, choose **Start mapper** to resume
+using your mappings. Once webOS accepts, Magic Mapper removes its startup hook.
+
+Luma and other [compatible launchers](crates/magic-mapper-runtime/README.md#host-the-daemon-in-a-launcher)
+keep using the same mappings, even if you have turned off their mapper. Removing the last
+compatible app deletes the mappings, settings, local export and log. To keep a copy,
+[back up your mappings](#back-up-and-restore-mappings) first.
+
+If you remove the app through webOS, cleanup runs on the next full restart. Setup installs
+`zz-magic-mapper-cleanup` in the same startup directory. This check stays available when
+you disable the mapper. It never starts the mapper or reads remote input. If another app
+still uses the data or the check cannot verify that removal is safe, it tries again on
+the next full restart. After cleanup it removes itself. Backups of paused startup scripts
+and unrelated files stay in place.
 
 ## Credits
 

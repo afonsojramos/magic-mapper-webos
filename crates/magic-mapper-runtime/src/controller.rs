@@ -1,4 +1,4 @@
-use crate::{Result, Value, json, store::*};
+use crate::{Result, Value, cleanup::BACKUP, json, store::*};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use magic_mapper_webos::{
     Services, Tv,
@@ -344,29 +344,14 @@ fn cleanup(store: &Store, request_removal: impl FnOnce() -> Result<()>) -> Resul
     // Older Homebrew versions can reap detached children when exec returns.
     // Wait for Luna to accept removal before deleting the user's mappings.
     request_removal()?;
+    let standalone = store.standalone()?;
     // Only install takes over a standalone upstream mapper. Removing the
     // editor before migration must leave its supervisor and hook together.
     for hook in [HOOK, OLD[0], OLD[1]] {
         store.remove_hook(hook)?;
     }
-    for name in [
-        CONFIG,
-        BACKUP,
-        SETTINGS,
-        STATUS,
-        LOG,
-        RESULT,
-        SOCKET,
-        "discover-request.json",
-        "magic-mapper.pid",
-        "daemon.lock",
-    ] {
-        remove(&store.path(name))?;
-    }
-    Ok(())
+    crate::cleanup::retire(store, standalone)
 }
-
-const BACKUP: &str = "mappings.json";
 
 fn import_mappings(store: &Store, expected: Option<&str>) -> Result<Value> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -428,9 +413,17 @@ pub(crate) fn test_action(store: &Store, value: &Value) -> Result<Value> {
 pub(crate) struct Transaction(fs::File);
 
 pub(crate) fn transaction(store: &Store) -> Result<Transaction> {
-    let lock = fs::File::open(&store.dir)?;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(&store.dir)?;
     lock.try_lock()
         .map_err(|_| "Another Magic Mapper operation is in progress")?;
+    // An uninstall can retire the empty directory between open and flock.
+    if lock.metadata()?.nlink() == 0 {
+        return Err("The mapping directory was removed".into());
+    }
     Ok(Transaction(lock))
 }
 

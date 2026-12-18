@@ -14,7 +14,7 @@ impl Model {
             let (title, hint) = match action.change {
                 Change::DisableMapper => (
                     "Disable Magic Mapper?",
-                    "Stop the mapper and remove its startup hook. Set up the mapper again to use your saved mappings.",
+                    "Stop the mapper and keep your mappings. Only the uninstall check will run at startup.",
                 ),
                 Change::Disable => (
                     "Disable at startup?",
