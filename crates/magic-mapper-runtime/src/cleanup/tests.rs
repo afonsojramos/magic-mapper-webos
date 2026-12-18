@@ -65,6 +65,20 @@ impl Drop for Tv {
 }
 
 #[test]
+fn interrupted_install_does_not_block_a_reused_pid() {
+    let tv = Tv::new("interrupted");
+    let store = Store::new(Some(tv.state.clone()), std::env::current_exe().unwrap()).unwrap();
+    fs::create_dir(&store.hooks).unwrap();
+    let stale = store
+        .hooks
+        .join(format!(".mm-check-{}", std::process::id()));
+    fs::write(&stale, "interrupted").unwrap();
+    install(&store).unwrap();
+    assert_eq!(store.hook_script(CHECK).unwrap(), Some(script()));
+    assert_eq!(fs::read(stale).unwrap(), b"interrupted");
+}
+
+#[test]
 fn remove_after_the_last_installed_consumer_disappears() {
     let tv = Tv::new("consumers");
     tv.kept(); // developer applications not mounted yet

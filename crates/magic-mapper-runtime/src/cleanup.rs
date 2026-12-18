@@ -86,14 +86,22 @@ fn install(store: &Store) -> Result<()> {
     }
     // Publish the complete executable without replacing a concurrent writer.
     // run-parts ignores temporary filenames containing a dot.
-    let temp = store
+    let mut temp = store
         .hooks
         .join(format!(".mm-check-{}", std::process::id()));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    let mut suffix = 0;
+    let mut file = loop {
+        match options.open(&temp) {
+            Ok(file) => break file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && suffix < 8 => {
+                suffix += 1;
+                temp.set_extension(suffix.to_string());
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
     let result = file
         .write_all(script().as_bytes())
         .and_then(|_| file.set_permissions(fs::Permissions::from_mode(0o755)))
