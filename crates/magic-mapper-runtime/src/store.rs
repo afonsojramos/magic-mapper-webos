@@ -34,7 +34,10 @@ pub fn validate_host_hook(hook: &str) -> Result<()> {
         || !hook
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-        || matches!(hook, HOOK | "start_magic_mapper" | "inputhook")
+        || matches!(
+            hook,
+            HOOK | crate::cleanup::CHECK | "start_magic_mapper" | "inputhook"
+        )
         || OLD.contains(&hook)
     {
         return Err("Invalid launcher hook name".into());
@@ -354,6 +357,7 @@ exec /bin/sh "$APP_DIR/runtime/mapperctl.sh" start >/dev/null 2>&1
     pub fn hook(&self) -> Result<()> {
         fs::create_dir_all(&self.hooks)?;
         self.check_hook()?;
+        crate::cleanup::arrange(self);
         let dest = self.hooks.join(HOOK);
         let hook = Self::native_startup();
         write(&dest, hook.as_bytes(), 0o755)?;

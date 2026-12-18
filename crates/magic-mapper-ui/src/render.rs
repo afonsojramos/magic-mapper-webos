@@ -306,7 +306,7 @@ impl<'a> Display<'a> {
         self.sliders(1784, 84, if hot { DARK } else { WHITE })?;
         self.line("Remote buttons", (96, 209), 1300, 52, true, WHITE)?;
         let count = model.main.len() - 2;
-        let setup = "Setup starts a background service as root and adds a startup hook.";
+        let setup = "Setup starts a background service as root. The mapper and an uninstall check run at startup.";
         if let Some(warning) = model.mapper_warning() {
             self.line(warning, (96, 246), 1400, 19, true, LIME)?;
         } else {

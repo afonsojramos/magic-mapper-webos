@@ -266,6 +266,8 @@ pub(crate) fn apply(store: &Store, expected: &str) -> Result<Change> {
     let name = &choice.filename;
     if choice.change == Change::DisableMapper {
         controller::check_owner(store, "stop")?;
+        // An older installation may not have had the cleanup check yet.
+        crate::cleanup::arrange(store);
         controller::stop(store)?;
     }
     let dir = store.path(BACKUPS);
