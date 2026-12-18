@@ -1,4 +1,7 @@
-use crate::{Error, Result, Services, process};
+use crate::{
+    Error, Result, Services,
+    process::{self, Input},
+};
 use serde_json::Value;
 use std::{
     fs,
@@ -170,8 +173,25 @@ impl Tv {
 
     fn query(&self, endpoint: &'static str, payload: &Value, budget: Duration) -> Result<Value> {
         let mut cmd = Command::new("/usr/bin/luna-send");
-        cmd.args(luna_args(self.major, endpoint, payload));
-        self.finish_query(endpoint, process::run(&mut cmd, &[], budget, &self.stop))
+        self.query_with(&mut cmd, endpoint, payload, budget)
+    }
+
+    fn query_with(
+        &self,
+        cmd: &mut Command,
+        endpoint: &'static str,
+        payload: &Value,
+        budget: Duration,
+    ) -> Result<Value> {
+        let args = luna_args(self.major, endpoint, payload);
+        // luna-send -n watches stdin for hangup and can exit before the first reply.
+        let input = if args[0] == "-n" {
+            Input::KeepOpen
+        } else {
+            Input::Bytes(&[])
+        };
+        let output = process::run(cmd.args(args), input, budget, &self.stop);
+        self.finish_query(endpoint, output)
     }
 
     fn finish_query(
@@ -335,7 +355,8 @@ impl Services for Tv {
             "--config",
             "-",
         ]);
-        if process::run(&mut cmd, config.as_bytes(), TIMEOUT, &self.stop)?.success {
+        let input = Input::Bytes(config.as_bytes());
+        if process::run(&mut cmd, input, TIMEOUT, &self.stop)?.success {
             Ok(())
         } else {
             Err(Error::Rejected)
@@ -404,7 +425,7 @@ impl Tv {
                     "webos-bluetooth-service"
                 },
             ]);
-            process::run(&mut cmd, &[], TIMEOUT, &self.stop)
+            process::run(&mut cmd, Input::Bytes(&[]), TIMEOUT, &self.stop)
         };
         let status = service(if systemd { "is-active" } else { "status" })?;
         let state = String::from_utf8_lossy(&status.stdout);
@@ -425,6 +446,52 @@ impl Tv {
             return Err(Error::Rejected);
         }
         Ok(!active)
+    }
+}
+
+#[test]
+fn legacy_luna_waits_for_a_reply_before_closing_stdin() {
+    // Like luna-send -n, the child exits successfully without a reply on hangup.
+    if let Ok(mode) = std::env::var("MM_TEST_LUNA_MODE") {
+        let mut input = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let timeout = if mode == "-n" { 50 } else { 2000 };
+        // SAFETY: input is a single writable poll slot for the child's stdin.
+        let ready = unsafe { libc::poll(&mut input, 1, timeout) };
+        if (mode == "-n" && ready == 0) || (mode == "-t" && ready == 1) {
+            println!("{}", std::env::var("MM_TEST_LUNA_REPLY").unwrap());
+        }
+        return;
+    }
+
+    for major in [7, 8, 9, 10] {
+        let tv = Tv::new(major, Default::default());
+        for accepted in [true, false, true] {
+            let reply = serde_json::json!({"returnValue":accepted});
+            let mut cmd = Command::new("/bin/sh");
+            let fixture = r#"
+                export MM_TEST_LUNA_MODE="$1"
+                exec "$0" --exact tv::legacy_luna_waits_for_a_reply_before_closing_stdin --nocapture
+            "#;
+            cmd.args(["-c", fixture])
+                .arg(std::env::current_exe().unwrap())
+                .env("MM_TEST_LUNA_REPLY", reply.to_string());
+            let result = tv.query_with(
+                &mut cmd,
+                "com.webos.appInstallService/dev/remove",
+                &serde_json::json!({"id":"test","subscribe":true}),
+                TIMEOUT,
+            );
+            let expected = if accepted {
+                Ok(reply)
+            } else {
+                Err(Error::Rejected)
+            };
+            assert_eq!(result, expected, "webOS {major}");
+        }
     }
 }
 
