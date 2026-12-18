@@ -1,6 +1,6 @@
 [package]
 name = "magic-mapper-webos"
-version = "1.0.1"
+version = "1.0.2"
 description = "Read LG Magic Remote input and execute mapped actions on rooted webOS TVs"
 repository.workspace = true
 readme = "README.md"
