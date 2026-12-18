@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.4](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.3.3...magic-mapper-runtime-v1.3.4) (2026-12-18)
+
+
+### Bug Fixes
+
+* **runtime:** clean up mappings after the last compatible app is removed ([#54](https://github.com/afonsojramos/magic-mapper-webos/issues/54)) ([968d662](https://github.com/afonsojramos/magic-mapper-webos/commit/968d6624b9759709ab76e42b4da814d9a1706a8a))
+
 ## [1.3.3](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.3.2...magic-mapper-runtime-v1.3.3) (2026-12-17)
 
 
