@@ -423,7 +423,8 @@ and shutdown.
 
 ## Development
 
-Install Rust through rustup, SDL2 development files, pkg-config, curl and tar. The repository
+Install Rust through rustup, SDL2 development files, pkg-config, curl and tar. The cleanup
+tests also use `flock` (on macOS, run `brew install flock`). The repository
 pins Rust 1.93.0 with Clippy and rustfmt. Use [mbx](https://mr-boxington.jdx.dev/) 2.x for
 cached builds. If you use mise, `mise install` installs the pinned mbx version.
 

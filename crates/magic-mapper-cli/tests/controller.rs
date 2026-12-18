@@ -168,6 +168,12 @@ fn uninstall_waits_for_optional_app_storage_and_recognizes_other_launchers() {
     assert!(p.0.join("config.json").exists());
     fs::rename(p.0.join("offline"), &root).unwrap();
     fs::remove_file(&marker).unwrap();
+    let link = root.join("broken");
+    std::os::unix::fs::symlink("missing", &link).unwrap();
+    p.ok(&["install"]);
+    p.ok(&["uninstall"]);
+    assert!(p.0.join("config.json").exists());
+    fs::remove_file(link).unwrap();
     p.ok(&["install"]);
     p.ok(&["uninstall"]);
     assert!(!p.0.join("config.json").exists());

@@ -83,12 +83,32 @@ fn remove_after_the_last_installed_consumer_disappears() {
     fs::create_dir_all(&app).unwrap();
     fs::write(app.join(MARKER), "").unwrap();
     tv.kept();
+    fs::rename(tv.apps(1), tv.base.join("offline")).unwrap();
+    tv.kept();
+    fs::rename(tv.base.join("offline"), tv.apps(1)).unwrap();
     fs::remove_file(app.join(MARKER)).unwrap();
     fs::create_dir(tv.state.join("paused-startup")).unwrap();
     tv.boot();
     assert!(!tv.state.exists());
     assert!(!tv.hooks.join(CHECK).exists());
     assert!(app.exists());
+}
+
+#[test]
+fn keep_paused_launcher_state_and_reject_invalid_owners() {
+    let tv = Tv::new("other-launcher");
+    tv.ready();
+    let owner = tv.state.join("daemon.lock");
+    let hook = tv.hooks.join("66-other");
+    fs::write(&hook, "paused").unwrap();
+    for data in ["66-other", "../invalid", "invalid\n", "z-magic-mapper"] {
+        fs::write(&owner, data).unwrap();
+        tv.kept();
+    }
+    fs::remove_file(hook).unwrap();
+    fs::write(owner, "66-other").unwrap();
+    tv.boot();
+    assert!(!tv.state.exists());
 }
 
 #[test]
@@ -113,7 +133,9 @@ fn keep_busy_or_uncertain_state_and_preserve_backups() {
     fs::create_dir_all(broken.parent().unwrap()).unwrap();
     symlink("unknown", &broken).unwrap();
     tv.kept();
-    fs::remove_file(broken).unwrap();
+    fs::remove_file(&broken).unwrap();
+    tv.kept(); // the observed application directory is still unavailable
+    fs::create_dir(&broken).unwrap();
     let old = tv.base.join("old");
     fs::rename(&tv.state, &old).unwrap();
     symlink(&old, &tv.state).unwrap();

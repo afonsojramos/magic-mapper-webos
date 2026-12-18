@@ -65,9 +65,8 @@ pub(crate) fn arrange(store: &Store) {
 
 fn install(store: &Store) -> Result<()> {
     let path = store.hooks.join(CHECK);
-    if let Some(body) = store.hook_script(CHECK)?
-        && body != script()
-    {
+    let existing = store.hook_script(CHECK)?;
+    if existing.as_ref().is_some_and(|body| *body != script()) {
         return Ok(());
     }
     let previous = volumes(store)?;
@@ -82,25 +81,25 @@ fn install(store: &Store) -> Result<()> {
         bytes.push(b'\n');
         write(&store.path(VOLUMES), &bytes, 0o600)?;
     }
-    // Do not replace an unrelated file. Homebrew ignores the script until
-    // the complete body has been written and made executable.
-    let mut file = match fs::OpenOptions::new()
+    if existing.is_some() {
+        return Ok(());
+    }
+    // Publish the complete executable without replacing a concurrent writer.
+    // run-parts ignores temporary filenames containing a dot.
+    let temp = store
+        .hooks
+        .join(format!(".mm-check-{}", std::process::id()));
+    let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&path)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
-        Err(e) => return Err(e.into()),
-    };
+        .open(&temp)?;
     let result = file
         .write_all(script().as_bytes())
+        .and_then(|_| file.set_permissions(fs::Permissions::from_mode(0o755)))
         .and_then(|_| file.sync_all())
-        .and_then(|_| file.set_permissions(fs::Permissions::from_mode(0o755)));
-    if result.is_err() {
-        let _ = remove(&path);
-    }
+        .and_then(|_| fs::hard_link(&temp, path));
+    remove(&temp)?;
     Ok(result?)
 }
 
@@ -171,6 +170,9 @@ fn last_consumer(store: &Store) -> io::Result<bool> {
         for entry in fs::read_dir(apps)? {
             let entry = entry?;
             let kind = entry.file_type()?;
+            if kind.is_symlink() && !fs::metadata(entry.path())?.is_dir() {
+                return Ok(false);
+            }
             if entry.file_name() == LUMA
                 || (path != ROOTS[0] && entry.file_name() == ID)
                 || ((kind.is_dir() || kind.is_symlink()) && present(&entry.path().join(MARKER))?)
