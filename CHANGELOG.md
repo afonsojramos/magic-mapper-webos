@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.6.4](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.6.3...v2.6.4) (2026-12-18)
+
+
+### Bug Fixes
+
+* **webos:** keep Luna requests alive during uninstall on webOS 7–9 ([#51](https://github.com/afonsojramos/magic-mapper-webos/issues/51)) ([4bf996f](https://github.com/afonsojramos/magic-mapper-webos/commit/4bf996fd2cfa1f4c038190581acba7d5a12bf830))
+
 ## [2.6.3](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.6.2...v2.6.3) (2026-12-17)
 
 

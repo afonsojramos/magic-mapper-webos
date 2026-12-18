@@ -1,6 +1,6 @@
 {
   "id": "com.github.afonsojramos.magicmapper",
-  "version": "2.6.3",
+  "version": "2.6.4",
   "vendor": "Afonso Ramos",
   "type": "native",
   "main": "magic-mapper",
