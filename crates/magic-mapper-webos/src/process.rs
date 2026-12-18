@@ -13,6 +13,12 @@ pub struct Output {
     pub stderr: Vec<u8>,
 }
 
+#[derive(Clone, Copy)]
+pub enum Input<'a> {
+    Bytes(&'a [u8]),
+    KeepOpen,
+}
+
 fn nonblocking(pipe: &impl AsRawFd) -> io::Result<()> {
     let fd = pipe.as_raw_fd();
     // SAFETY: fd is borrowed from a live pipe; only its status flags change.
@@ -62,7 +68,7 @@ fn drain(pipe: &mut impl Read, buf: &mut Vec<u8>) -> Result<bool> {
 
 pub fn run(
     command: &mut Command,
-    mut data: &[u8],
+    stdin: Input<'_>,
     timeout: Duration,
     stop: &AtomicBool,
 ) -> Result<Output> {
@@ -74,10 +80,16 @@ pub fn run(
         .stderr(Stdio::piped())
         .spawn()?;
     let result = (|| {
-        let mut input = child.stdin.take();
+        let (mut data, mut input) = match stdin {
+            Input::Bytes(bytes) => (bytes, child.stdin.take()),
+            // try_wait leaves the child's stdin open until the child is dropped.
+            Input::KeepOpen => (&[][..], None),
+        };
         let mut out = child.stdout.take().unwrap();
         let mut err = child.stderr.take().unwrap();
-        nonblocking(input.as_ref().unwrap())?;
+        if let Some(pipe) = &input {
+            nonblocking(pipe)?;
+        }
         nonblocking(&out)?;
         nonblocking(&err)?;
         let mut stdout = vec![];
@@ -120,11 +132,26 @@ pub fn run(
 }
 
 #[test]
+fn closes_stdin_after_sending_all_bytes() {
+    for data in [&b""[..], b"url = \"https://example.org\"\n"] {
+        let output = run(
+            &mut Command::new("/bin/cat"),
+            Input::Bytes(data),
+            Duration::from_secs(3),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(output.success);
+        assert_eq!(output.stdout, data);
+    }
+}
+
+#[test]
 fn drains_both_pipes_and_bounds_hung_or_cancelled_children() {
     let stop = AtomicBool::new(false);
     let result = run(
         Command::new("/bin/sh").args(["-c", "printf ok; printf test >&2; exit 1"]),
-        &[],
+        Input::Bytes(&[]),
         Duration::from_secs(3),
         &stop,
     )
@@ -132,13 +159,16 @@ fn drains_both_pipes_and_bounds_hung_or_cancelled_children() {
     assert!(!result.success);
     assert_eq!(result.stdout, b"ok");
     assert_eq!(result.stderr, b"test");
-    let sleep = |timeout| run(Command::new("/bin/sleep").arg("3"), &[], timeout, &stop).err();
-    assert_eq!(sleep(Duration::from_millis(50)), Some(Error::Deadline));
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            std::thread::sleep(Duration::from_millis(50));
-            stop.store(true, Ordering::Relaxed);
+    for stdin in [Input::KeepOpen, Input::Bytes(&[])] {
+        stop.store(false, Ordering::Relaxed);
+        let sleep = |timeout| run(Command::new("/bin/sleep").arg("3"), stdin, timeout, &stop).err();
+        assert_eq!(sleep(Duration::from_millis(50)), Some(Error::Deadline));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                stop.store(true, Ordering::Relaxed);
+            });
+            assert_eq!(sleep(Duration::from_secs(2)), Some(Error::Cancelled));
         });
-        assert_eq!(sleep(Duration::from_secs(2)), Some(Error::Cancelled));
-    });
+    }
 }
