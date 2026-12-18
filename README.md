@@ -81,12 +81,14 @@ discovery. An arrow key can become the button you copy.
 <summary>Supported buttons, actions and input options</summary>
 
 - Discover a remote button while suppressing its normal action. Back cancels discovery.
-- In **Settings**, use **Choose a button by name** under **Remote** to select one of 54 buttons.
-  To copy Back or a key missing from your remote, use **Basic → Copy a button by name**.
+- In **Settings**, use **Choose a button by name** under **Remote** to select one of 59 buttons.
+  Use **Basic → Copy a button by name** to copy Back, Mute, Inputs, or a key missing from your remote.
 - Disable branded shortcuts such as Netflix, Prime Video, Disney+, Rakuten TV, or Alexa.
 - Open an installed app or play a video, audio file, or image from an HTTP or HTTPS URL.
 - Show the current app or input, resolution, refresh rate, and dynamic range when available.
-- Make one remote button behave like another.
+- Turn the color buttons into playback controls with **Basic → Copy a button by name**.
+  Map Red to Previous, Green to Play, Yellow to Pause, and Blue to Next.
+  Use Play/Pause to free up a button. Each app decides which playback buttons it supports.
 - Adjust OLED light, energy saving, eye comfort, Dynamic Tone Mapping, and screen power.
 - Send IR, HDMI-CEC, TCP, and webhook commands, toggle PicCap, or toggle Bluetooth.
 - Turn the Magic Remote pointer on or off across the TV in **Settings**.
