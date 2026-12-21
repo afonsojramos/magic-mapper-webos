@@ -275,6 +275,11 @@ impl Engine {
     pub fn key(&mut self, key: Key, value: i32, now: u64, foreground: Option<&str>) -> Effect {
         self.tick(now);
         if value == 0 {
+            // A buffered tap can arrive after a new capture of the same key.
+            // Its earlier release belongs to the tap, not the held capture.
+            if now < self.arm_at && matches!(self.pressed.get(&key), Some(Route::Capture)) {
+                return Effect::Suppress;
+            }
             let effect = match self.pressed.remove(&key) {
                 Some(Route::Capture) => {
                     self.result = Some(Discovery::Found(key));
