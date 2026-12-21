@@ -228,3 +228,30 @@ fn discovery_ignores_a_double_tap_queued_for_foreground_lookup() {
     tap(&mut e, RED, 0, 10);
     assert_eq!(e.take_due(500), None);
 }
+
+#[test]
+fn shared_receivers_can_trade_places_during_a_double_press() {
+    for (first, second) in [(IR, RED), (RED, IR)] {
+        let config =
+            Config::parse(&json!({"red":{"double":{"function":"screen_off","appId":"a"}}}))
+                .unwrap();
+        let mut e = Engine::new(
+            config,
+            magic_mapper_core::Settings {
+                ir_input_enabled: true,
+                ..Default::default()
+            },
+        );
+        assert!(e.requires_app_at(first, 1, 0));
+        assert_eq!(e.key(first, 1, 0, Some("a")), Effect::Suppress);
+        assert_eq!(e.key(first, 0, 50, None), Effect::Suppress);
+        assert!(!e.requires_app_at(second, 1, 170));
+        assert_eq!(
+            tap(&mut e, second, 170, 215),
+            Effect::Launch(vec![
+                Action::parse(&json!({"function":"screen_off","appId":"a"})).unwrap()
+            ])
+        );
+        assert_eq!(e.take_due(600), None);
+    }
+}

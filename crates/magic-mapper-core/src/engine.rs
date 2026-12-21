@@ -124,9 +124,15 @@ impl Engine {
     }
 
     fn second_tap(&self, key: Key, now: u64) -> Option<usize> {
-        self.timers
-            .iter()
-            .rposition(|t| t.key == key && now < t.due && matches!(t.deferred, Deferred::Single(_)))
+        // The runtime has already removed mirrored presses. Either receiver
+        // can report the next tap first. Observe-only IR still belongs to webOS.
+        let shared = self.settings.ir_input_enabled && self.settings.ir_exclusive_mode;
+        self.timers.iter().rposition(|t| {
+            t.key.1 == key.1
+                && (shared || t.key.0 == key.0)
+                && now < t.due
+                && matches!(t.deferred, Deferred::Single(_))
+        })
     }
 
     /// Drain after processing input and while idle. When input is buffered for
