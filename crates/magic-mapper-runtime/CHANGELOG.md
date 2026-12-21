@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.4.0...magic-mapper-runtime-v1.5.0) (2026-12-21)
+
+
+### Features
+
+* **runtime:** map the first button during setup and enable both receivers ([#61](https://github.com/afonsojramos/magic-mapper-webos/issues/61)) ([8ff25e9](https://github.com/afonsojramos/magic-mapper-webos/commit/8ff25e9f96e2b39de1acb4c0c57ccbda295ad952))
+
 ## [1.4.0](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.3.4...magic-mapper-runtime-v1.4.0) (2026-12-18)
 
 
