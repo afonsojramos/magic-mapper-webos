@@ -186,19 +186,25 @@ impl Engine {
         if self.phase == Phase::Capturing
             && !self.pressed.values().any(|r| matches!(r, Route::Capture))
         {
-            self.phase = Phase::WaitingForRelease;
+            self.expire_discovery();
         }
         self.tick(now);
+    }
+
+    /// End pending discovery when the input source is lost. Reconnecting
+    /// must not capture a key after the editor has dismissed its prompt.
+    pub fn expire_discovery(&mut self) {
+        if !matches!(self.phase, Phase::Idle | Phase::Complete | Phase::TimedOut) {
+            self.abandon_capture();
+            self.phase = Phase::TimedOut;
+            self.result = Some(Discovery::Timeout);
+        }
     }
 
     pub fn tick(&mut self, now: u64) {
         match self.phase {
             Phase::Idle | Phase::Complete | Phase::TimedOut => (),
-            _ if now >= self.deadline => {
-                self.abandon_capture();
-                self.phase = Phase::TimedOut;
-                self.result = Some(Discovery::Timeout);
-            }
+            _ if now >= self.deadline => self.expire_discovery(),
             Phase::WaitingForRelease if self.pressed.is_empty() => {
                 self.arm_at = now.saturating_add(250);
                 self.phase = Phase::Settling;
@@ -296,7 +302,12 @@ impl Engine {
         if value != 1 {
             return Effect::Pass;
         }
-        let route = if self.phase == Phase::Armed && crate::buttons::mappable(key.1) {
+        // A foreground lookup may deliver an earlier down after tick has
+        // armed discovery. Only the original press time decides eligibility.
+        let route = if self.phase == Phase::Armed
+            && now >= self.arm_at
+            && crate::buttons::mappable(key.1)
+        {
             if key.1 == 412 {
                 self.result = Some(Discovery::Cancelled);
                 self.phase = Phase::Complete;
@@ -322,7 +333,7 @@ impl Engine {
             if !binding.double.is_empty()
                 && matches!(
                     self.phase,
-                    Phase::WaitingForRelease | Phase::Settling | Phase::Capturing
+                    Phase::WaitingForRelease | Phase::Settling | Phase::Armed | Phase::Capturing
                 )
             {
                 Route::Suppress
