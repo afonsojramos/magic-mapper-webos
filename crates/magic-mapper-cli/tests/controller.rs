@@ -201,6 +201,39 @@ fn uncertain_cleanup_never_blocks_the_mapper_or_deletes_data() {
 }
 
 #[test]
+fn stale_discovery_status_cannot_arm_a_stopped_mapper() {
+    let p = Preview::new("discovery-stopped");
+    p.ok(&["install"]);
+    p.ok(&["discover", "a"]);
+    p.until(|| p.ok(&["discovery-result", "a"])["armed"] == true);
+    let path = p.0.join("status.json");
+    let state = fs::read(&path).unwrap();
+    p.ok(&["stop"]);
+    fs::write(path, state).unwrap();
+    assert_eq!(
+        p.call(&["discovery-result", "a"])["error"],
+        "remote_missing"
+    );
+}
+
+#[test]
+fn discovery_tracks_ownership_while_held_and_after_replacement() {
+    let p = Preview::new("discovery-replaced");
+    p.ok(&["install"]);
+    p.ok(&["discover", "a"]);
+    let poll = || p.ok(&["discovery-result", "a"]);
+    p.until(|| poll()["armed"] == true);
+    p.send("key 398 1");
+    p.until(|| poll()["armed"] == false);
+    assert_eq!(poll()["current"], true);
+    p.ok(&["discover", "b"]);
+    p.until(|| poll()["current"] == false);
+    p.send("key 398 0");
+    p.until(|| p.ok(&["discovery-result", "b"])["armed"] == true);
+    assert_eq!(poll()["current"], false);
+}
+
+#[test]
 fn discovery_uses_the_running_mapper_and_suppresses_actions() {
     let p = Preview::new("discovery");
     assert_eq!(p.call(&["discover", "a"])["ok"], false);

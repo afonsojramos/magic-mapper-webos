@@ -105,7 +105,8 @@ Never expose raw status, action inputs, or webhook URLs to unauthenticated clien
    For asynchronous input, call [editor::Model::take_request] before drawing the next frame.
 2. Poll [Runtime::discovery_result] by request ID. When that request reports `"armed": true`,
    call [editor::Model::discovery_ready] with its `target` flag. Keep polling until completion.
-   A fast press can finish before you see the armed state.
+   A fast press can finish before you see the armed state. After arming, dismiss the prompt
+   if a pending reply reports `"current": false`. Another request has replaced it.
 3. Forward `button` and `code` to the editor. Use `source` for diagnostics. Pass through
    `timeout`, `remote_missing`, `ir_busy`, and `unsupported` as errors. Back returns `cancelled`.
 

@@ -303,10 +303,10 @@ struct Capture {
 
 impl Capture {
     fn timeout(&self, disconnected: bool) -> &'static str {
-        if self.unsupported {
-            "unsupported"
-        } else if disconnected {
+        if disconnected {
             "remote_missing"
+        } else if self.unsupported {
+            "unsupported"
         } else if self.ir_busy {
             "ir_busy"
         } else {
@@ -611,13 +611,17 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv, boot: bool) -> Result<()
                         }
                     }
                 }
+                let disconnected = devices.is_none() && !store.preview;
+                if disconnected {
+                    engine.expire_discovery();
+                }
                 engine.tick(time);
                 let limit = filter.timer_limit(resolved.as_ref().map_or(time, |event| event.1));
                 while let Some(effect) = engine.take_due(limit) {
                     enqueue(effect)?;
                 }
                 if let Some(result) = engine.take_result() {
-                    let timeout = capture.timeout(devices.is_none() && !store.preview);
+                    let timeout = capture.timeout(disconnected);
                     updates.publish(1, discovery_result(result, &request, timeout));
                 }
                 if Instant::now() >= refresh || phase != engine.phase() {
@@ -710,7 +714,9 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv, boot: bool) -> Result<()
                     // poll() can cross both the arming and timeout boundaries.
                     engine.tick(pressed_at);
                     if let Some((_, time, app)) = resolved {
-                        capture.route(&mut engine, key, event.value(), time, app.as_deref())
+                        // Only pre-arm downs need an app lookup. They cannot
+                        // count as unsupported attempts in the new prompt.
+                        engine.key(key, event.value(), time, app.as_deref())
                     } else if filter.defer(event, pressed_at, &engine, &ask, foreground.as_deref())
                     {
                         continue;

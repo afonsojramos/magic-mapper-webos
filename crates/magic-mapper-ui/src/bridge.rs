@@ -129,6 +129,9 @@ fn request(
                 if reply["pending"] != true {
                     return Ok(reply);
                 }
+                if shown && reply["current"] == false {
+                    return Err("cancelled".into());
+                }
                 if !shown && reply["armed"] == true {
                     done.send(Update::Armed(*target))
                         .map_err(|_| "Editor closed")?;

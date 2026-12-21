@@ -658,12 +658,18 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
             }
             // The initiating OK must settle before the TV can intercept a new
             // press. A previous capture's status cannot arm this prompt.
-            let armed = read(&store.path(STATUS)).is_ok_and(|state| {
-                state["active"] == true
-                    && state["discovery"]["requestId"] == id
-                    && state["discovery"]["phase"] == "armed"
-            });
-            return Ok(json!({"pending":true,"armed":armed,"requestId":id}));
+            if !active(store)? {
+                return Ok(json!({"ok":false,"error":"remote_missing","requestId":id}));
+            }
+            let state = read(&store.path(STATUS))?;
+            let current = state["discovery"]["requestId"] == id;
+            if current && state["active"] != true {
+                return Ok(json!({"ok":false,"error":"remote_missing","requestId":id}));
+            }
+            let armed = current && state["discovery"]["phase"] == "armed";
+            // Capturing a held key or flushing its result is still the same
+            // request. A replaced request must withdraw its prompt instead.
+            return Ok(json!({"pending":true,"armed":armed,"current":current,"requestId":id}));
         }
         "remove" | "uninstall" => {
             cleanup(store, || {
