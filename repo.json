@@ -8,14 +8,14 @@
         "iconUri": "https://github.com/afonsojramos/magic-mapper-webos/releases/latest/download/largeIcon.png",
         "id": "com.github.afonsojramos.magicmapper",
         "ipkHash": {
-          "sha256": "c8709fe6ad1f7afaf396049547a1d5e2ef41712336b75750b68d431684a6bc22"
+          "sha256": "fe3ad6afb7b2e65c150e6ba4a84602b371d290d6c4c419129de61e90fca078ab"
         },
-        "ipkUrl": "https://github.com/afonsojramos/magic-mapper-webos/releases/download/v2.7.0/com.github.afonsojramos.magicmapper_2.7.0_arm.ipk",
+        "ipkUrl": "https://github.com/afonsojramos/magic-mapper-webos/releases/download/v2.8.0/com.github.afonsojramos.magicmapper_2.8.0_arm.ipk",
         "rootRequired": true,
         "sourceUrl": "https://github.com/afonsojramos/magic-mapper-webos",
         "title": "Magic Mapper",
         "type": "native",
-        "version": "2.7.0"
+        "version": "2.8.0"
       },
       "title": "Magic Mapper"
     }
