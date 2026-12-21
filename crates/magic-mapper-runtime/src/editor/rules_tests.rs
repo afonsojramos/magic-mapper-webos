@@ -86,11 +86,42 @@ fn legacy_short_is_preserved_when_adding_and_removing_gestures() {
 }
 
 #[test]
+fn quick_app_selection_saves_only_the_selected_gesture_on_ok() {
+    let mut m = open(json!({"short":"disabled","double":"disabled"}));
+    choose(&mut m, &["Single press", "Open an app"]);
+    apps(&mut m);
+    m.move_focus(1, 0);
+    assert!(m.next.is_none());
+    choose(&mut m, &["Netflix"]);
+    assert_eq!(
+        binding(&mut m),
+        json!({"short":{"function":"launch_app","inputs":{"app_id":"netflix","app_title":"Netflix"}},"double":"disabled"})
+    );
+}
+
+#[test]
+fn quick_app_selection_keeps_the_foreground_rule_and_fallback() {
+    let mut m = open(json!("disabled"));
+    choose(&mut m, &["App rules", "Choose an app"]);
+    apps(&mut m);
+    choose(&mut m, &["YouTube", "Open an app"]);
+    apps(&mut m);
+    choose(&mut m, &["Netflix"]);
+    assert_eq!(
+        binding(&mut m),
+        json!([
+            {"appId":"youtube","function":"launch_app","inputs":{"app_id":"netflix","app_title":"Netflix"}},
+            {"appId":"!","function":"disabled","inputs":{}}
+        ])
+    );
+}
+
+#[test]
 fn app_rule_uses_distinct_foreground_and_destination_apps() {
     let mut m = open(json!("disabled"));
     choose(&mut m, &["App rules", "Choose an app"]);
     apps(&mut m);
-    choose(&mut m, &["YouTube", "Basic", "Open an app"]);
+    choose(&mut m, &["YouTube", "Basic", "Open an app with parameters"]);
     apps(&mut m);
     choose(&mut m, &["Netflix", "Save action"]);
     assert_eq!(

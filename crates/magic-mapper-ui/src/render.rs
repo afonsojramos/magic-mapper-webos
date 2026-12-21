@@ -1,4 +1,4 @@
-use crate::model::{HOME_ROWS, Model, Op, Request, text};
+use crate::model::{HOME_ROWS, Model, Op, PANEL_ROWS, Request, text};
 use fontdue::{Font, Metrics};
 use sdl2::{
     pixels::{Color, PixelFormatEnum},
@@ -306,7 +306,7 @@ impl<'a> Display<'a> {
         self.sliders(1784, 84, if hot { DARK } else { WHITE })?;
         self.line("Remote buttons", (96, 209), 1300, 52, true, WHITE)?;
         let count = model.main.len() - 2;
-        let setup = "Setup starts a background service as root. The mapper and an uninstall check run at startup.";
+        let setup = "Setup runs the mapper as root and listens for your first button. The mapper and a cleanup check run at startup.";
         if let Some(warning) = model.mapper_warning() {
             self.line(warning, (96, 246), 1400, 19, true, LIME)?;
         } else {
@@ -340,7 +340,7 @@ impl<'a> Display<'a> {
                     "Homebrew Channel must be running as root.",
                 )
             } else if !model.installed() {
-                ("Set up your Magic Remote", setup)
+                ("Set up your remote", setup)
             } else if model.waiting_for_remote() {
                 (
                     "Waiting for the remote",
@@ -413,8 +413,8 @@ impl<'a> Display<'a> {
         if let Some(prompt) = &model.discovery {
             let (title, hint) = match prompt {
                 crate::model::DiscoveryPrompt::Source => (
-                    "Press a button to continue",
-                    "Press and release the button you want to map.",
+                    "Press a remote button",
+                    "Press and release the button you want to change.",
                 ),
                 crate::model::DiscoveryPrompt::Target => (
                     "Press the target button",
@@ -453,6 +453,7 @@ impl<'a> Display<'a> {
             Some(Op::Categories | Op::ConfirmReplacement)
         ) && matches!(p.rows.get(1).map(|r| &r.op), Some(Op::Gesture(1)));
         let settings = p.is_settings();
+        let compact = p.visible_rows() > PANEL_ROWS;
         let warning_first = settings && matches!(p.rows[0].op, Op::Request(Request::Status));
         let mut y = if settings {
             166
@@ -483,7 +484,7 @@ impl<'a> Display<'a> {
             let focus = i == p.focus;
             let fg = if focus { DARK } else { WHITE };
             let sub = if focus { LINE } else { MUTE };
-            let rect = Rect::new(1264, y, 592, if settings { 74 } else { 88 });
+            let rect = Rect::new(1264, y, 592, if compact { 74 } else { 88 });
             self.button(i, rect, focus, PANEL)?;
             self.line(
                 &row.title,
@@ -493,7 +494,7 @@ impl<'a> Display<'a> {
                         52
                     } else {
                         32
-                    } - if settings { 5 } else { 0 },
+                    } - if compact { 5 } else { 0 },
                 ),
                 ROW_TITLE_WIDTH,
                 ROW_TITLE_SIZE,
@@ -513,10 +514,10 @@ impl<'a> Display<'a> {
             } else {
                 self.wrapped(
                     &row.detail,
-                    (1282, y + if settings { 54 } else { 57 }),
+                    (1282, y + if compact { 54 } else { 57 }),
                     516,
                     16,
-                    if settings { 1 } else { 2 },
+                    if compact { 1 } else { 2 },
                     sub,
                 )?;
             }

@@ -73,7 +73,12 @@ fn parse_homebrew(response: &Value) -> Reply {
     Err("Check that Homebrew Channel is installed and running as root.".into())
 }
 
-fn request(dir: &std::path::Path, r: &Request, startup: Option<&str>) -> Reply {
+fn request(
+    dir: &std::path::Path,
+    r: &Request,
+    startup: Option<&str>,
+    done: &mpsc::Sender<Update>,
+) -> Reply {
     let encoded = |v: &Value| STANDARD.encode(v.to_string());
     let call = |cmd, arg: &str| -> Reply {
         let response = send(dir, cmd, arg)?;
@@ -109,13 +114,14 @@ fn request(dir: &std::path::Path, r: &Request, startup: Option<&str>) -> Reply {
         Request::Apps => call("apps", ""),
         Request::Logs => call("logs", ""),
         Request::Uninstall => call("uninstall", ""),
-        Request::Discover { .. } => {
+        Request::Discover { target } => {
             let id = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_micros()
                 .to_string();
             call("discover", &id)?;
+            let mut shown = false;
             let deadline = Instant::now() + Duration::from_secs(15);
             while Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(140));
@@ -123,15 +129,25 @@ fn request(dir: &std::path::Path, r: &Request, startup: Option<&str>) -> Reply {
                 if reply["pending"] != true {
                     return Ok(reply);
                 }
+                if !shown && reply["armed"] == true {
+                    done.send(Update::Armed(*target))
+                        .map_err(|_| "Editor closed")?;
+                    shown = true;
+                }
             }
             Err("timeout".into())
         }
     }
 }
 
+pub enum Update {
+    Armed(bool),
+    Finished(Request, Reply),
+}
+
 pub struct Bridge {
     tx: mpsc::Sender<(Request, Option<String>)>,
-    pub rx: mpsc::Receiver<(Request, Reply)>,
+    pub rx: mpsc::Receiver<Update>,
 }
 impl Bridge {
     pub fn new(dir: PathBuf) -> Self {
@@ -139,8 +155,8 @@ impl Bridge {
         let (done, rx) = mpsc::channel();
         thread::spawn(move || {
             for (job, startup) in jobs {
-                let reply = request(&dir, &job, startup.as_deref());
-                if done.send((job, reply)).is_err() {
+                let reply = request(&dir, &job, startup.as_deref(), &done);
+                if done.send(Update::Finished(job, reply)).is_err() {
                     break;
                 }
             }

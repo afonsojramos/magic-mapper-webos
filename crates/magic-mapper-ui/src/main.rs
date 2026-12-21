@@ -254,15 +254,20 @@ fn main() -> Result<(), String> {
     let start = Instant::now();
     video.text_input().stop();
     while !model.exit {
-        if let Some(job) = model.next.take()
+        if let Ok(update) = bridge.rx.try_recv() {
+            match update {
+                bridge::Update::Armed(target) => model.discovery_ready(target),
+                bridge::Update::Finished(job, reply) => {
+                    model.complete(job, reply);
+                    toast_until = Instant::now() + Duration::from_secs(3);
+                }
+            }
+            dirty = true;
+        }
+        if let Some(job) = model.take_request()
             && !bridge.submit(job, model.startup_confirmation())
         {
             return Err("Controller worker stopped".into());
-        }
-        if let Ok((job, reply)) = bridge.rx.try_recv() {
-            model.complete(job, reply);
-            toast_until = Instant::now() + Duration::from_secs(3);
-            dirty = true;
         }
         if !model.toast.is_empty() && Instant::now() >= toast_until {
             model.toast.clear();
@@ -289,10 +294,13 @@ fn main() -> Result<(), String> {
                 script_step(&steps.pop_front().unwrap(), &mut model, &mut display)?;
             }
             if model.discovery.is_some() && steps.front().is_some_and(|s| s.starts_with("key=")) {
-                let code = steps.pop_front().unwrap()[4..]
-                    .parse::<u16>()
-                    .map_err(|_| "Expected a button code")?;
-                thread_preview_key(&dir, code)?;
+                let step = steps.pop_front().unwrap();
+                let (code, source) = match step[4..].strip_prefix("ir:") {
+                    Some(code) => (code, "ir"),
+                    None => (&step[4..], "bluetooth"),
+                };
+                let code = code.parse::<u16>().map_err(|_| "Expected a button code")?;
+                preview_key(&dir, code, source)?;
             }
             if !model.busy {
                 if !model.error.is_empty() {
@@ -318,25 +326,12 @@ fn main() -> Result<(), String> {
     Ok(())
 }
 
-fn thread_preview_key(dir: &std::path::Path, code: u16) -> Result<(), String> {
-    let start = Instant::now();
-    loop {
-        let state = std::fs::read(dir.join("status.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
-        if state.is_some_and(|v| v["discovery"]["phase"] == "armed") {
-            break;
-        }
-        if start.elapsed() > Duration::from_secs(4) {
-            return Err("Preview discovery never armed".into());
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+fn preview_key(dir: &std::path::Path, code: u16, source: &str) -> Result<(), String> {
     let socket = std::os::unix::net::UnixDatagram::unbound().map_err(|e| e.to_string())?;
     for value in [1, 0] {
         socket
             .send_to(
-                format!("key {code} {value}").as_bytes(),
+                format!("key {code} {value} {source}").as_bytes(),
                 dir.join("control.sock"),
             )
             .map_err(|e| e.to_string())?;

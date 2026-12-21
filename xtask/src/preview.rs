@@ -12,7 +12,7 @@ pub fn run() -> Result<()> {
         .prefix("mm-ui-")
         .tempdir_in("/tmp")?;
     let preview = Preview(dir.path());
-    let result = preview.exercise();
+    let result = preview.first_install().and_then(|_| preview.exercise());
     // Stop the detached daemon before the temporary directory disappears,
     // including on a failed script, timeout, or unexpected saved mapping.
     let cleanup = preview.controller("remove");
@@ -59,6 +59,31 @@ impl Preview<'_> {
                 .arg(steps.join(",")),
             60,
         )?;
+        Ok(())
+    }
+
+    fn first_install(&self) -> Result<()> {
+        fs::create_dir_all(CAPTURES)?;
+        self.ui(&[
+            "capture=build/preview/intro.bmp,ok,capture=build/preview/first.bmp",
+            "key=ir:773,expect=What should it do?,capture=build/preview/home.bmp",
+            "right,expect=Open an app,capture=build/preview/apps.bmp",
+            "right,expect=Open an app,ok",
+            HOME,
+            "capture=build/preview/mapped.bmp",
+        ])?;
+        let state = self.status()?;
+        check(
+            "IR on first setup",
+            &state["settings"]["ir_input_enabled"],
+            true,
+        )?;
+        check(
+            "quick app",
+            &state["config"]["home"]["inputs"]["app_id"],
+            "com.ecklf.luma",
+        )?;
+        self.controller("remove")?;
         Ok(())
     }
 
@@ -122,7 +147,7 @@ impl Preview<'_> {
             &capture("setup"),
             "ok,expect=Settings",
             &capture("settings"),
-            "click=1300:840,expect=Settings,click=1300:900,expect=Uninstall Magic Mapper?",
+            "click=1300:762,expect=Settings,click=1300:820,expect=Uninstall Magic Mapper?",
             &capture("uninstall"),
             "left,up,right,expect=Startup and conflicts,left,up,right,expect=What the mapper sees,left,left",
             HOME,
@@ -136,17 +161,20 @@ impl Preview<'_> {
             &capture("buttons"),
             "down,right,expect=Alexa,right,expect=What should it do?",
             &capture("catalog"),
-            "down,ok,expect=Picture & screen,down,down,ok,expect=Set OLED light,right",
+            "down,down,ok,expect=Picture & screen,down,down,ok,expect=Set OLED light,right",
             &capture("level"),
             "back,expect=Picture & screen,back,expect=What should it do?,left,expect=Alexa,left",
             HOME,
             "click=1690:207",
             &capture("map-button"),
-            "key=1044,expect=What should it do?,ok,expect=Basic,ok",
+            "key=1044,expect=What should it do?,down,ok,expect=Basic,ok",
             HOME,
         ])?;
         check("Rakuten", &self.status()?["config"]["rakuten"], "disabled")?;
-        self.ui(&["down,ok,ok,down,ok,down,down,ok,right,down,down,ok", HOME])?;
+        self.ui(&[
+            "down,ok,ok,down,down,ok,down,down,ok,right,down,down,ok",
+            HOME,
+        ])?;
         check(
             "OLED light",
             &self.status()?["config"]["alexa"]["inputs"]["backlight"],
@@ -154,7 +182,7 @@ impl Preview<'_> {
         )?;
 
         self.ui(&[
-            "ok,key=399,ok,down,ok,expect=Open an app,ok,expect=Open Luma,down,ok",
+            "ok,key=399,down,ok,down,ok,expect=Open an app,ok,expect=Open Luma,down,ok",
             HOME,
         ])?;
         check(
@@ -162,7 +190,7 @@ impl Preview<'_> {
             &self.status()?["config"]["green"]["inputs"]["app_id"],
             "com.ecklf.luma",
         )?;
-        self.ui(&["ok,key=400,ok,down,down,ok,key=207", HOME])?;
+        self.ui(&["ok,key=400,down,ok,down,down,ok,key=207", HOME])?;
         check(
             "copy Play",
             &self.status()?["config"]["yellow"]["inputs"]["button"],
@@ -170,13 +198,17 @@ impl Preview<'_> {
         )?;
 
         self.ui(&[
-            "click=1790:84,expect=Settings,down,ok,up,right,ok,expect=Settings",
-            "ok,expect=Settings,down,down,down,down,down,right,expect=What the mapper sees",
+            "click=1790:84,expect=Settings,right,ok,expect=Settings",
+            "ok,expect=Settings,down,down,down,down,right,expect=What the mapper sees",
             "back,down,down,ok,expect=Uninstall Magic Mapper?,back,back",
             HOME,
         ])?;
         let state = self.status()?;
-        check("enable IR", &state["settings"]["ir_input_enabled"], true)?;
+        check(
+            "IR stays enabled",
+            &state["settings"]["ir_input_enabled"],
+            true,
+        )?;
         check(
             "re-enable pointer",
             &state["settings"]["block_mouse"],
@@ -191,11 +223,11 @@ impl Preview<'_> {
         if state["config"].get("alexa").is_some() {
             return Err("Alexa mapping still present after removal".into());
         }
-        self.ui(&["up,ok,down,down,down,ok,back", HOME, "down,ok", HOME])?;
+        self.ui(&["up,ok,down,down,ok,back", HOME, "down,ok", HOME])?;
         check("restart mapper", &self.status()?["active"], true)?;
 
         self.ui(&[
-            "ok,key=401,down,down,ok,down,ok,expect=Call a URL,ok,text=http://localhost/,click=375:487",
+            "ok,key=401,down,down,down,ok,down,ok,expect=Call a URL,ok,text=http://localhost/,click=375:487",
             &capture("keyboard"),
             DONE,
             "down,right,down,ok,text=X-Test: yes",
@@ -213,8 +245,8 @@ impl Preview<'_> {
             }),
         )?;
         self.ui(&[
-            "up,ok,down,down,ok,expect=Choose a button",
-            "ok,expect=What should it do?,ok,down,down,down,down,ok,expect=Copy a button,down,ok",
+            "up,ok,down,ok,expect=Choose a button",
+            "ok,expect=What should it do?,down,ok,down,down,down,down,ok,expect=Copy a button,down,ok",
             HOME,
         ])?;
         check(
@@ -226,7 +258,7 @@ impl Preview<'_> {
         self.ui(&[
             "ok,key=1040,expect=What should it do?",
             &capture("regional"),
-            "down,down,ok,down,down,down,down,ok,expect=Call a Luna service,right,right,right",
+            "down,down,down,ok,down,down,down,down,ok,expect=Call a Luna service,right,right,right",
             &capture("luna"),
             "down,down,ok",
             HOME,
@@ -238,7 +270,7 @@ impl Preview<'_> {
         )?;
         self.catalog()?;
         let original = self.status()?["config"].clone();
-        let backup = "up,ok,down,down,down,down,ok,expect=Mapping backup";
+        let backup = "up,ok,down,down,down,ok,expect=Mapping backup";
         self.ui(&[
             backup,
             "ok,expect=Mapping backup",
@@ -246,7 +278,7 @@ impl Preview<'_> {
             "left,left",
             HOME,
         ])?;
-        let preset = "ok,key=398,down,down,ok,down,down,down,down,down,ok,expect=Home Assistant,ok,text=demo";
+        let preset = "ok,key=398,down,down,down,ok,down,down,down,down,down,ok,expect=Home Assistant,ok,text=demo";
         self.ui(&[
             preset,
             DONE,
@@ -264,11 +296,11 @@ impl Preview<'_> {
             json!({"method":"POST","url":"http://homeassistant.local:8123/api/webhook/demo"}),
         )?;
         self.ui(&[
-            "ok,key=398,expect=Red,down,right,expect=What should it do?,ok,ok",
+            "ok,key=398,expect=Red,down,right,expect=What should it do?,down,ok,ok",
             HOME,
         ])?;
         self.ui(&[
-            "ok,key=398,down,down,right,down,ok,down,down,ok,right,down,down,ok",
+            "ok,key=398,down,down,right,down,down,ok,down,down,ok,right,down,down,ok",
             HOME,
         ])?;
         self.ui(&[
@@ -276,7 +308,7 @@ impl Preview<'_> {
             &capture("gestures"),
             "down,down,down,right,expect=App rules",
             &capture("rules"),
-            "ok,ok,expect=What should it do?,ok,ok",
+            "ok,ok,expect=What should it do?,down,ok,ok",
             HOME,
         ])?;
         let red = &self.status()?["config"]["red"];
@@ -293,7 +325,7 @@ impl Preview<'_> {
         let saved = self.status()?["config"].clone();
         self.controller("stop")?;
         self.ui(&[
-            "up,right,down,down,down,down,down,down,right,right,expect=Disable Magic Mapper?",
+            "up,right,down,down,down,down,down,right,right,expect=Disable Magic Mapper?",
             &capture("disable-mapper"),
             "down,ok,expect=Startup and conflicts",
         ])?;
@@ -310,7 +342,7 @@ impl Preview<'_> {
             .join("media/developer/apps/usr/palm/applications/com.ecklf.luma");
         fs::create_dir_all(&luma)?;
         let uninstall =
-            "up,ok,down,down,down,down,down,down,down,ok,expect=Uninstall Magic Mapper?,down,ok";
+            "up,ok,down,down,down,down,down,down,ok,expect=Uninstall Magic Mapper?,down,ok";
         self.ui(&[uninstall])?;
         let shared = self.status()?;
         check("standalone removed", &shared["installed"], false)?;
@@ -358,7 +390,7 @@ impl Preview<'_> {
                 let inputs = action["inputs"].as_array().ok_or("Missing action inputs")?;
                 let mut script = format!(
                     "down,ok,expect=0,ok{},ok,expect={title}{},ok",
-                    ",down".repeat(index),
+                    ",down".repeat(index + 1),
                     ",down".repeat(row)
                 );
                 match action["editor"].as_str() {

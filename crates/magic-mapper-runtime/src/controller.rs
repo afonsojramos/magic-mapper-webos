@@ -131,12 +131,12 @@ fn start_mapper(store: &Store, boot: bool) -> Result<bool> {
         return Ok(false);
     }
     let config = store.config()?;
-    let settings = store.settings()?;
+    let settings = stored_settings(store.next_settings()?);
+    if !store.path(SETTINGS).try_exists()? || read(&store.path(SETTINGS))? != settings {
+        store.save(SETTINGS, &settings)?;
+    }
     if !store.path(CONFIG).exists() {
         store.save(CONFIG, &config)?;
-    }
-    if !store.path(SETTINGS).exists() {
-        store.save(SETTINGS, &json!(settings))?;
     }
     if store.host_hook.is_none() {
         crate::legacy::stop(store, false)?;
@@ -556,7 +556,9 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
             {
                 return Err("Disable the other mapper in Startup and conflicts first.".into());
             }
-            let migrate = !store.path(CONFIG).try_exists()? && store.legacy.is_file();
+            let fresh = !store.path(CONFIG).try_exists()?;
+            let migrate = fresh && store.legacy.is_file();
+            reply["firstSetup"] = json!(fresh && !migrate && !store.path(SETTINGS).try_exists()?);
             if migrate {
                 let mut legacy = read(&store.legacy)?;
                 legacy
@@ -624,11 +626,15 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
         "configure-settings" => {
             let patch = decode(value)?;
             let _: Settings = serde_json::from_value(patch.clone())?;
-            let mut next = json!(store.settings()?);
+            let mut next = json!(store.next_settings()?);
             for (key, val) in patch.as_object().ok_or("Expected settings object")? {
                 next[key] = val.clone();
             }
-            configure(store, SETTINGS, &next)?;
+            configure(
+                store,
+                SETTINGS,
+                &stored_settings(serde_json::from_value(next.clone())?),
+            )?;
             reply["settings"] = next;
         }
         "discover" | "discovery-result" => {
@@ -650,7 +656,14 @@ pub fn handle(store: &Store, cmd: &str, value: Option<&str>) -> Result<Value> {
             {
                 return Ok(result);
             }
-            return Ok(json!({"pending":true,"requestId":id}));
+            // The initiating OK must settle before the TV can intercept a new
+            // press. A previous capture's status cannot arm this prompt.
+            let armed = read(&store.path(STATUS)).is_ok_and(|state| {
+                state["active"] == true
+                    && state["discovery"]["requestId"] == id
+                    && state["discovery"]["phase"] == "armed"
+            });
+            return Ok(json!({"pending":true,"armed":armed,"requestId":id}));
         }
         "remove" | "uninstall" => {
             cleanup(store, || {
