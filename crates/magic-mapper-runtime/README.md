@@ -1,17 +1,12 @@
 # magic-mapper-runtime
 
-Manage the shared Magic Mapper daemon, JSON mappings, remote discovery and upgrades on a rooted
-webOS TV. Use this crate in a privileged Unix helper. Keep requests off the UI thread.
+Run Magic Mapper in a privileged Unix helper on a rooted webOS TV. Keep requests off the UI thread.
 
 ## Host the daemon in a launcher
 
-The launcher can run Magic Mapper without the standalone app. Give the launcher a fixed
-startup hook in `/var/lib/webosbrew/init.d`. Verify that the hook belongs to the launcher
-before you use it. Stop any previous input worker before you start the mapper.
-
-The runtime starts a child copy of your helper with one argument, `mapper-daemon`.
-Dispatch that command before the helper takes any launcher locks. This example uses
-`mapper-start` as the command that the launcher's boot hook runs.
+Give your launcher a fixed hook in `/var/lib/webosbrew/init.d`. Verify ownership and stop
+any previous input worker. In this example the hook runs `mapper-start`. The runtime then
+starts a child helper with `mapper-daemon`. Dispatch it before taking launcher locks.
 
 ```no_run
 use magic_mapper_runtime::Runtime;
@@ -27,16 +22,12 @@ fn main() -> magic_mapper_runtime::Result<()> {
 }
 ```
 
-For Luma, [Runtime::embedded] selects `66-luma-shortcut` and [run_embedded_daemon]
-runs its child. The host manages the hook. [Runtime::install] is reserved for the
-standalone app. To release ownership, call [Runtime::stop] and remove your hook.
-The next host can reuse the mappings and settings.
-
-If your launcher shares mappings with the standalone app, package an empty file named
-`magic-mapper-runtime` next to your launcher's `appinfo.json`. The standalone uninstaller
-and its boot check use this file to keep the shared data while your app is installed,
-even when your startup hook is disabled. Luma is recognized by its app ID, `com.ecklf.luma`.
-The check never executes or reads the marker's contents.
+- Luma uses [Runtime::embedded] (`66-luma-shortcut`) and [run_embedded_daemon].
+- Manage your own hook. Only the standalone app calls [Runtime::install]. To release the
+  remote, call [Runtime::stop] and remove your hook.
+- To keep shared mappings when the standalone app is removed, ship an empty
+  `magic-mapper-runtime` file beside `appinfo.json`. Cleanup checks for this file even when
+  your hook is disabled. It recognizes Luma by its app ID, `com.ecklf.luma`.
 
 ## Connect to the standalone app
 
@@ -53,65 +44,75 @@ fn main() -> magic_mapper_runtime::Result<()> {
 }
 ```
 
-[Runtime::installed] shares the standalone app's files, locks, controller executable and boot
-hook. The standalone app must be installed for its background service to start. For a launcher
-with its own input loop, use [magic-mapper-webos](https://crates.io/crates/magic-mapper-webos).
-Desktop tests can use [Runtime::preview] or [Runtime::embedded_preview] with an isolated
-state directory and a built `mapperctl` executable. For embedded tests, create the
-`init.d/66-luma-shortcut` file under the state directory. Preview mode never opens TV
-input devices or calls TV services.
+[Runtime::installed] uses the installed app's controller, files, locks, and boot hook.
+For your own input loop, use [magic-mapper-webos](https://crates.io/crates/magic-mapper-webos).
+
+Desktop tests use [Runtime::preview] or [Runtime::embedded_preview] with an isolated state
+directory and `mapperctl` (plus `init.d/66-luma-shortcut` when embedded). Preview never opens
+TV input devices or services.
 
 ## Control the mapper
 
-The controller owns the daemon process and its signal handlers. Only call [run_controller] in a
-dedicated process. Expose a narrow set of typed operations to clients. Never pass arbitrary
-user input to the controller command dispatcher.
+Run [run_controller] in a dedicated process. It owns the daemon and signal handlers.
+Expose only typed operations. Never pass arbitrary input to the dispatcher.
 
-Use [Runtime::mapper_diagnostics] for a read-only [diagnostics::Report] of Python processes,
-startup scripts and LG Input Hook session markers. [Runtime::diagnostics] retains the original
-JSON response. A marker can outlive a process. A launcher that checks its own startup files
-can use [diagnostics::startup_mapper] and [diagnostics::python_running] independently.
-Use [Runtime::startup_actions] to list available changes. Show the operation and
-filename, keep the digest on the trusted host and require explicit confirmation
-before calling [Runtime::change_startup]. Refresh after every change or error.
-An empty list means no safe operation is available. Use diagnostics separately
-to display unfamiliar files and session markers.
+### Startup conflicts
 
-Use [Runtime::inspect_startup_backup] to check a saved pause record for
-`start_magic_mapper` or `inputhook`. A launcher can retire its record after
-a reboot if both [recovery::StartupBackup::is_present] and
-[recovery::StartupBackup::hook_present] return false. Keep the guard in scope
-through that update and drop it before requesting another controller operation.
-Keep the record if inspection fails. A busy controller, unsafe directory or
-damaged backup prevents verification.
+[Runtime::mapper_diagnostics] returns a read-only [diagnostics::Report] on Python processes,
+startup scripts, and LG Input Hook markers. Markers can outlive processes. Use
+[Runtime::diagnostics] for JSON, or call [diagnostics::startup_mapper] and
+[diagnostics::python_running] separately.
 
-The runtime checks the file again under the controller lock. It moves only known
-Python and LG Input Hook startup scripts to a private backup. A restore requires
-an intact backup, an unused destination and no active mapper or launcher hook.
-Changes to another mapper take effect after a full restart. Only the standalone
-controller can disable its own native hook and stop its daemon. Launchers remain
-responsible for their own startup files.
+1. List safe changes with [Runtime::startup_actions]. An empty list can still mean a conflict.
+2. Show the operation and filename. Keep the digest on the trusted host.
+3. Require confirmation before [Runtime::change_startup]. Refresh on success or error.
 
-[Runtime::test_action] executes the action on a TV even if you never save the mapping.
-In preview it only validates the action.
+The controller rechecks scripts under lock. It backs up only recognized Python and LG Input
+Hook scripts. Restore requires an intact backup, a free destination, and no active mapper or
+launcher hook. Fully restart the TV after changing another mapper's startup script.
 
-[Runtime::export] replaces the private `mappings.json` in the state directory. Treat this
-file as sensitive. Pass the `configDigest` from [Runtime::status] to [Runtime::import].
-If the result contains `"stale":true`, reload the mappings before asking the user to retry.
-An import preserves the mapper settings and whether it was stopped.
+After reboot, call [Runtime::inspect_startup_backup] for `start_magic_mapper` or `inputhook`.
+Retire the pause record only if [recovery::StartupBackup::is_present] and
+[recovery::StartupBackup::hook_present] both return false. Keep the guard during the update.
+Drop it before another controller call. Keep the record on any inspection error.
+
+### Actions and backups
+
+- [Runtime::test_action] runs the action on the TV without saving. Preview only validates it.
+- [Runtime::export] overwrites `mappings.json`. Keep it private.
+- Pass `configDigest` from [Runtime::status] to [Runtime::import]. Reload on `"stale":true`.
+  Import preserves settings and leaves a stopped mapper stopped.
 
 ## Embed the editor
 
-Use [editor::Model::launcher] to present the same action catalog, gestures and app rules
-in your own interface. Render [editor::Model::rows] or the active keyboard and forward
-navigation to the model. Take each pending [editor::Request] once, perform the privileged
-operation off the UI thread, then call [editor::Model::complete] with the result. The host
-handles startup and must reject requests to uninstall the standalone app. Do not send raw
-mapper status, action inputs or webhook URLs to unauthenticated clients.
+Call [editor::Model::launcher]. Render [editor::Model::rows] or the active keyboard
+and forward navigation. Handle each [editor::Request] once. Run privileged work off the UI
+thread and pass the result to [editor::Model::complete]. Reject standalone uninstall requests.
+Never expose raw status, action inputs, or webhook URLs to unauthenticated clients.
 
-For `Request::Status`, pass `Ok(json!({"status": runtime.status()?, "piccap": false}))`
-with the actual PicCap capability when available. Wrap [Runtime::apps] as `{"apps": [...]}`
-and [Runtime::logs] as `{"log": "..."}`. For `Request::Configure(edit)`, call
-`runtime.edit(key, &edit["previous"], &edit["binding"])` with the string in `edit["key"]`.
-It is a single-button edit, not a full configuration. Forward the returned object including
-any `stale` flag. For discovery, pass the completed result after polling the request ID.
+- For `Request::Status`, return `Ok(json!({"status": runtime.status()?, "piccap": false}))`.
+  Set `piccap` to the actual capability when known.
+- Wrap [Runtime::apps] as `{"apps": [...]}` and [Runtime::logs] as `{"log": "..."}`.
+- `Request::Configure(edit)` is a single-button edit. Call
+  `runtime.edit(key, &edit["previous"], &edit["binding"])` for `edit["key"]` and return the
+  object, including `stale`.
+- Include `"firstSetup": true` alongside `status` in a successful `Request::Install` reply
+  only for a fresh install. Omit it on resume or migration.
+
+### Button discovery
+
+1. Recheck `model.next` after completion. Setup can queue discovery immediately.
+   For asynchronous input, call [editor::Model::take_request] before drawing the next frame.
+2. Poll [Runtime::discovery_result] by request ID. When that request reports `"armed": true`,
+   call [editor::Model::discovery_ready] with its `target` flag. Keep polling until completion.
+   A fast press can finish before you see the armed state. After arming, dismiss the prompt
+   if a pending reply reports `"current": false`. Another request has replaced it.
+3. Forward `button` and `code` to the editor. Use `source` for diagnostics. Pass through
+   `timeout`, `remote_missing`, `ir_busy`, and `unsupported` as errors. Back returns `cancelled`.
+
+Bluetooth and infrared work by default. When both report the same key less than 100 ms
+apart, the runtime discards the duplicate press, repeats, and release.
+
+Upgrades enable infrared because older settings saved Off even when nobody chose it.
+To disable it across restarts, pass `{"ir_input_enabled":false}` to [Runtime::configure_settings].
+Set the same field to `true` to restore it.

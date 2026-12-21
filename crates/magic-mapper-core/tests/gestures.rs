@@ -228,3 +228,91 @@ fn discovery_ignores_a_double_tap_queued_for_foreground_lookup() {
     tap(&mut e, RED, 0, 10);
     assert_eq!(e.take_due(500), None);
 }
+
+#[test]
+fn discovery_does_not_capture_a_conditional_press_buffered_before_arming() {
+    let mut e = engine(json!({"red":{"double":{"function":"screen_off","appId":"a"}}}));
+    e.discover(0, 3000);
+    assert!(e.requires_app_at(RED, 1, 200));
+    e.tick(300);
+    for (value, time) in [(1, 200), (0, 220)] {
+        assert_eq!(e.key(RED, value, time, Some("a")), Effect::Suppress);
+    }
+    assert_eq!(e.take_result(), None);
+    assert_eq!(e.take_due(600), None);
+    assert_eq!(tap(&mut e, GREEN, 610, 630), Effect::Suppress);
+    assert_eq!(
+        e.take_result(),
+        Some(magic_mapper_core::Discovery::Found(GREEN))
+    );
+}
+
+#[test]
+fn buffered_release_cannot_complete_a_new_capture_of_the_same_button() {
+    let mut e = engine(json!({"red":{"function":"screen_off","appId":"a"}}));
+    e.discover(0, 3000);
+    assert!(e.requires_app_at(RED, 1, 200));
+    assert_eq!(e.key(RED, 1, 270, None), Effect::Suppress);
+    for (value, time) in [(1, 200), (0, 220)] {
+        assert_eq!(e.key(RED, value, time, Some("a")), Effect::Suppress);
+    }
+    assert_eq!(e.take_result(), None);
+    assert_eq!(e.key(RED, 0, 310, None), Effect::Suppress);
+    assert_eq!(
+        e.take_result(),
+        Some(magic_mapper_core::Discovery::Found(RED))
+    );
+}
+
+#[test]
+fn losing_the_receiver_ends_discovery_without_eating_the_next_press() {
+    let mut e = engine(json!({}));
+    e.discover(0, 3000);
+    e.tick(250);
+    e.expire_discovery();
+    assert_eq!(e.take_result(), Some(magic_mapper_core::Discovery::Timeout));
+    e.expire_discovery();
+    assert_eq!(e.take_result(), None);
+    assert_eq!(e.key(RED, 1, 500, None), Effect::Pass);
+    assert_eq!(e.key(RED, 0, 510, None), Effect::Pass);
+    e.discover(600, 3000);
+    e.key(IR, 1, 850, None);
+    e.detach(Bluetooth, 860);
+    assert_eq!(e.take_result(), None);
+    e.detach(Infrared, 870);
+    assert_eq!(e.take_result(), Some(magic_mapper_core::Discovery::Timeout));
+    e.discover(900, 3000);
+    tap(&mut e, GREEN, 1200, 1220);
+    e.expire_discovery();
+    assert_eq!(
+        e.take_result(),
+        Some(magic_mapper_core::Discovery::Found(GREEN))
+    );
+}
+
+#[test]
+fn shared_receivers_can_trade_places_during_a_double_press() {
+    for (first, second) in [(IR, RED), (RED, IR)] {
+        let config =
+            Config::parse(&json!({"red":{"double":{"function":"screen_off","appId":"a"}}}))
+                .unwrap();
+        let mut e = Engine::new(
+            config,
+            magic_mapper_core::Settings {
+                ir_input_enabled: true,
+                ..Default::default()
+            },
+        );
+        assert!(e.requires_app_at(first, 1, 0));
+        assert_eq!(e.key(first, 1, 0, Some("a")), Effect::Suppress);
+        assert_eq!(e.key(first, 0, 50, None), Effect::Suppress);
+        assert!(!e.requires_app_at(second, 1, 170));
+        assert_eq!(
+            tap(&mut e, second, 170, 215),
+            Effect::Launch(vec![
+                Action::parse(&json!({"function":"screen_off","appId":"a"})).unwrap()
+            ])
+        );
+        assert_eq!(e.take_due(600), None);
+    }
+}

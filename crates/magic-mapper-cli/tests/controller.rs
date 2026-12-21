@@ -66,6 +66,7 @@ fn legacy_install_configure_restart_and_remove() {
     .unwrap();
     let first = p.ok(&["install"]);
     assert_eq!(first["migrated"], true);
+    assert_eq!(first["firstSetup"], false);
     assert_eq!(first["status"]["config"], json!({"red":"disabled"}));
     assert_eq!(first["status"]["installed"], true);
     assert_eq!(first["status"]["active"], true);
@@ -200,6 +201,39 @@ fn uncertain_cleanup_never_blocks_the_mapper_or_deletes_data() {
 }
 
 #[test]
+fn stale_discovery_status_cannot_arm_a_stopped_mapper() {
+    let p = Preview::new("discovery-stopped");
+    p.ok(&["install"]);
+    p.ok(&["discover", "a"]);
+    p.until(|| p.ok(&["discovery-result", "a"])["armed"] == true);
+    let path = p.0.join("status.json");
+    let state = fs::read(&path).unwrap();
+    p.ok(&["stop"]);
+    fs::write(path, state).unwrap();
+    assert_eq!(
+        p.call(&["discovery-result", "a"])["error"],
+        "remote_missing"
+    );
+}
+
+#[test]
+fn discovery_tracks_ownership_while_held_and_after_replacement() {
+    let p = Preview::new("discovery-replaced");
+    p.ok(&["install"]);
+    p.ok(&["discover", "a"]);
+    let poll = || p.ok(&["discovery-result", "a"]);
+    p.until(|| poll()["armed"] == true);
+    p.send("key 398 1");
+    p.until(|| poll()["armed"] == false);
+    assert_eq!(poll()["current"], true);
+    p.ok(&["discover", "b"]);
+    p.until(|| poll()["current"] == false);
+    p.send("key 398 0");
+    p.until(|| p.ok(&["discovery-result", "b"])["armed"] == true);
+    assert_eq!(poll()["current"], false);
+}
+
+#[test]
 fn discovery_uses_the_running_mapper_and_suppresses_actions() {
     let p = Preview::new("discovery");
     assert_eq!(p.call(&["discover", "a"])["ok"], false);
@@ -210,7 +244,8 @@ fn discovery_uses_the_running_mapper_and_suppresses_actions() {
     ]);
     for (id, key) in [("a", 1037), ("b", 412)] {
         p.ok(&["discover", id]);
-        p.until(|| p.ok(&["status"])["status"]["discovery"]["phase"] == "armed");
+        p.until(|| p.ok(&["discovery-result", id])["armed"] == true);
+        assert_eq!(p.ok(&["discovery-result", "other"])["armed"], false);
         p.send(&format!("key {key} 1"));
         p.send(&format!("key {key} 0"));
         let get = || p.call(&["discovery-result", id]);
@@ -231,6 +266,157 @@ fn discovery_uses_the_running_mapper_and_suppresses_actions() {
             .unwrap()
             .contains("screen_off")
     );
+}
+
+#[test]
+fn existing_settings_do_not_restart_onboarding() {
+    let p = Preview::new("preserve-ir");
+    fs::write(p.0.join("settings.json"), r#"{"ir_input_enabled":false}"#).unwrap();
+    let result = p.ok(&["install"]);
+    assert_eq!(result["firstSetup"], false);
+    assert_eq!(result["status"]["settings"]["ir_input_enabled"], false);
+}
+
+#[test]
+fn legacy_default_upgrades_once_and_explicit_opt_out_survives_restarts() {
+    let p = Preview::new("upgrade-ir");
+    fs::write(
+        p.0.join("settings.json"),
+        r#"{"block_mouse":true,"ir_input_enabled":false,"ir_exclusive_mode":true}"#,
+    )
+    .unwrap();
+    let first = p.ok(&["install"]);
+    assert_eq!(first["firstSetup"], false);
+    assert_eq!(
+        first["status"]["settings"],
+        json!({"block_mouse":true,"ir_input_enabled":true,"ir_exclusive_mode":true})
+    );
+    let off = p.ok(&[
+        "configure-settings",
+        &encode(json!({"ir_input_enabled":false})),
+    ]);
+    assert!(off["status"]["irInputDevice"].is_null());
+    p.ok(&["configure-settings", &encode(json!({"block_mouse":false}))]);
+    p.ok(&[
+        "configure",
+        &encode(json!({"red":{"function":"screen_off"},"green":{"function":"show_display_info"}})),
+    ]);
+    assert_eq!(
+        p.ok(&["restart"])["status"]["settings"]["ir_input_enabled"],
+        false
+    );
+    for command in ["398 1 ir", "398 0 ir", "399 1", "399 0"] {
+        p.send(&format!("key {command}"));
+    }
+    let log = || p.ok(&["logs"])["log"].as_str().unwrap().to_owned();
+    p.until(|| log().contains("Preview: show_display_info"));
+    assert!(!log().contains("Preview: screen_off"));
+}
+
+#[test]
+fn first_pointer_edit_also_upgrades_legacy_input_without_losing_mappings() {
+    let p = Preview::new("upgrade-pointer");
+    fs::write(
+        p.0.join("settings.json"),
+        r#"{"block_mouse":false,"ir_input_enabled":false,"ir_exclusive_mode":true}"#,
+    )
+    .unwrap();
+    fs::write(p.0.join("config.json"), r#"{"home":"disabled"}"#).unwrap();
+    let result = p.ok(&["configure-settings", &encode(json!({"block_mouse":true}))]);
+    assert_eq!(result["status"]["settings"]["ir_input_enabled"], true);
+    assert_eq!(result["status"]["settings"]["block_mouse"], true);
+    assert_eq!(result["status"]["config"]["home"], "disabled");
+}
+
+#[test]
+fn mirrored_keys_run_once_including_conditional_actions_and_double_presses() {
+    let p = Preview::new("mirrored");
+    p.ok(&["install"]);
+    p.ok(&["configure",&encode(json!({
+        "red":{"function":"screen_off","appId":"demo.app"},
+        "green":{"short":{"function":"toggle_piccap"},"double":{"function":"toggle_eye_comfort"}},
+        "blue":{"function":"show_display_info"}
+    }))]);
+    p.send("foreground demo.app");
+    for steps in [
+        &["398 1 ir", "398 1", "398 0 ir", "398 0"][..],
+        &["398 1", "398 1 ir", "398 0", "398 0 ir"],
+        &["398 1 ir", "398 0 ir", "398 1", "398 0"],
+        &[
+            "399 1 ir", "399 1", "399 0 ir", "399 0", "399 1", "399 1 ir", "399 0", "399 0 ir",
+        ],
+    ] {
+        for step in steps {
+            p.send(&format!("key {step}"));
+        }
+    }
+    let log = || p.ok(&["logs"])["log"].as_str().unwrap().to_owned();
+    p.until(|| log().contains("Preview: toggle_eye_comfort"));
+    p.send("key 401 1");
+    p.send("key 401 0");
+    p.until(|| log().contains("Preview: show_display_info"));
+    let result = log();
+    assert_eq!(result.matches("Preview: screen_off").count(), 3, "{result}");
+    assert_eq!(
+        result.matches("Preview: toggle_eye_comfort").count(),
+        1,
+        "{result}"
+    );
+    assert!(!result.contains("Preview: toggle_piccap"));
+}
+
+#[test]
+fn discovery_uses_either_receiver_without_restarting_or_running_actions() {
+    let p = Preview::new("discovery-ir");
+    assert_eq!(p.ok(&["install"])["firstSetup"], true);
+    assert_eq!(p.ok(&["install"])["firstSetup"], false);
+    p.ok(&[
+        "configure",
+        &encode(json!({"home":{"function":"screen_off"},"back":{"function":"screen_off"},"red":{"function":"show_display_info"}})),
+    ]);
+    let before = p.ok(&["status"])["status"].clone();
+    assert_eq!(before["settings"]["ir_input_enabled"], true);
+    for (id, commands) in [
+        ("home", &["773 1 ir", "773 0 ir"][..]),
+        ("back", &["412 1 ir", "412 0 ir"]),
+        ("back-dual", &["412 1 ir", "412 1", "412 0 ir", "412 0"]),
+        ("back-bt", &["412 1", "412 1 ir", "412 0", "412 0 ir"]),
+        ("dual", &["773 1", "773 1 ir", "773 0", "773 0 ir"]),
+        ("dual-ir", &["773 1 ir", "773 1", "773 0 ir", "773 0"]),
+        ("dual-late", &["773 1 ir", "773 0 ir", "773 1", "773 0"]),
+    ] {
+        p.ok(&["discover", id]);
+        p.until(|| {
+            let d = &p.ok(&["status"])["status"]["discovery"];
+            d["requestId"] == id && d["phase"] == "armed"
+        });
+        for command in commands {
+            p.send(&format!("key {command}"));
+        }
+        let get = || p.call(&["discovery-result", id]);
+        p.until(|| get()["pending"] != true);
+        let result = get();
+        if id.starts_with("back") {
+            assert_eq!(result["error"], "cancelled");
+        } else {
+            assert_eq!(result["button"], "home");
+            assert_eq!(
+                result["source"],
+                if id == "dual" { "bluetooth" } else { "ir" }
+            );
+        }
+        let after = p.ok(&["status"]);
+        assert_eq!(after["status"]["settings"], before["settings"]);
+        assert_eq!(after["status"]["pid"], before["pid"]);
+        assert_eq!(after["status"]["config"], before["config"]);
+        assert_eq!(after["status"]["irInputDevice"], "preview");
+    }
+    for command in ["398 1", "398 0"] {
+        p.send(&format!("key {command}"));
+    }
+    let log = || p.ok(&["logs"])["log"].as_str().unwrap().to_owned();
+    p.until(|| log().contains("Preview: show_display_info"));
+    assert!(!log().contains("Preview: screen_off"));
 }
 
 #[test]

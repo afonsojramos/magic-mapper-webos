@@ -419,9 +419,9 @@ impl Devices {
     }
 }
 
-#[test]
-fn shared_key_stays_down_until_last_release_and_reopens_output() {
-    let root = std::env::temp_dir().join(format!("mapper-input-{}", std::process::id()));
+#[cfg(test)]
+fn test_devices(name: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("mapper-{name}-{}", std::process::id()));
     fs::create_dir_all(root.join("dev/input")).unwrap();
     for (n, name) in [MAGIC, IR, FIRST, SECOND].iter().enumerate() {
         let dir = root.join(format!("sys/class/input/event{n}/device"));
@@ -429,6 +429,69 @@ fn shared_key_stays_down_until_last_release_and_reopens_output() {
         fs::write(dir.join("name"), name).unwrap();
         fs::write(root.join(format!("dev/input/event{n}")), []).unwrap();
     }
+    root
+}
+
+#[test]
+fn busy_or_missing_ir_recovers_without_releasing_bluetooth() {
+    let root = test_devices("optional-ir");
+    let inputs = Inputs {
+        bluetooth: Mode::Replace,
+        infrared: Mode::Replace,
+    };
+    let busy = Error::Io(io::ErrorKind::ResourceBusy);
+    let mut acquired = false;
+    let mut devices = Devices::at(&root, 10, inputs, |_| {
+        if std::mem::replace(&mut acquired, true) {
+            Err(busy)
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap();
+    assert!(devices.path(Source::Infrared).is_none());
+    devices
+        .forward(Event {
+            source: Source::Bluetooth,
+            bytes: key_event(114, 1),
+        })
+        .unwrap();
+    assert_eq!(
+        devices.reconnect_ir_with(Mode::Replace, |_| Err(busy)),
+        Err(busy)
+    );
+    let name = root.join("sys/class/input/event1/device/name");
+    fs::remove_file(&name).unwrap();
+    assert_eq!(
+        devices.reconnect_ir_with(Mode::Replace, |_| Ok(())),
+        Err(Error::Missing)
+    );
+    fs::write(name, IR).unwrap();
+    devices
+        .reconnect_ir_with(Mode::Replace, |_| Ok(()))
+        .unwrap();
+    devices
+        .reconnect_ir_with(Mode::Replace, |_| panic!("already grabbed"))
+        .unwrap();
+    assert!(devices.path(Source::Infrared).is_some());
+    assert!(devices.path(Source::Bluetooth).is_some());
+    devices
+        .forward(Event {
+            source: Source::Bluetooth,
+            bytes: key_event(114, 0),
+        })
+        .unwrap();
+    assert_eq!(
+        fs::read(root.join("dev/input/event2")).unwrap(),
+        [key_event(114, 1), key_event(114, 0)].concat()
+    );
+    drop(devices);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn shared_key_stays_down_until_last_release_and_reopens_output() {
+    let root = test_devices("input");
     let inputs = Inputs {
         bluetooth: Mode::Replace,
         infrared: Mode::Replace,

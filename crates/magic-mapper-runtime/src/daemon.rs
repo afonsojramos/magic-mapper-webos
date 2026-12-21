@@ -1,9 +1,9 @@
 use crate::{Result, Value, foreground, json, store::*};
 use magic_mapper_webos::{
     Services, Tv,
-    core::{Config, Discovery, Effect, Engine, Source, name},
+    core::{Config, Discovery, Effect, Engine, Key, Phase, Source, name},
     execute,
-    input::{Devices, Event, Inputs, Readout},
+    input::{Devices, Event, Inputs, Mode, Readout},
     toast,
 };
 use std::{
@@ -250,7 +250,88 @@ fn actions(tv: &Tv, store: &Store, rx: mpsc::Receiver<Job>, updates: &Updates) {
     }
 }
 
-fn discovery_result(result: Discovery, id: &str) -> Value {
+// Pair downs one-to-one, even if the first reader has already reported
+// its release. Never delay the leading press or combine same-reader taps.
+#[derive(Default)]
+struct Mirrors {
+    recent: std::collections::VecDeque<(Key, u64)>,
+    suppressed: std::collections::BTreeSet<Key>,
+}
+
+impl Mirrors {
+    fn duplicate(&mut self, key: Key, value: i32, now: u64) -> bool {
+        if value == 0 {
+            return self.suppressed.remove(&key);
+        }
+        if self.suppressed.contains(&key) {
+            return true;
+        }
+        if value != 1 {
+            return false;
+        }
+        while self
+            .recent
+            .front()
+            .is_some_and(|(_, at)| now.saturating_sub(*at) >= 100)
+        {
+            self.recent.pop_front();
+        }
+        if let Some(i) = self
+            .recent
+            .iter()
+            .position(|(other, _)| other.1 == key.1 && other.0 != key.0)
+        {
+            self.recent.remove(i);
+            self.suppressed.insert(key);
+            return true;
+        }
+        self.recent.push_back((key, now));
+        false
+    }
+
+    fn detach(&mut self, source: Source) {
+        self.recent.retain(|(k, _)| k.0 != source);
+        self.suppressed.retain(|k| k.0 != source);
+    }
+}
+
+#[derive(Default)]
+struct Capture {
+    ir_busy: bool,
+    unsupported: bool,
+}
+
+impl Capture {
+    fn timeout(&self, disconnected: bool) -> &'static str {
+        if disconnected {
+            "remote_missing"
+        } else if self.unsupported {
+            "unsupported"
+        } else if self.ir_busy {
+            "ir_busy"
+        } else {
+            "timeout"
+        }
+    }
+
+    fn route(
+        &mut self,
+        engine: &mut Engine,
+        key: Key,
+        value: i32,
+        now: u64,
+        app: Option<&str>,
+    ) -> Effect {
+        let armed = engine.phase() == Phase::Armed;
+        let effect = engine.key(key, value, now, app);
+        if armed && value == 1 && engine.phase() == Phase::Armed {
+            self.unsupported = true;
+        }
+        effect
+    }
+}
+
+fn discovery_result(result: Discovery, id: &str, timeout: &str) -> Value {
     let mut v = match result {
         Discovery::Found(key) => {
             let source = match key.0 {
@@ -263,11 +344,78 @@ fn discovery_result(result: Discovery, id: &str) -> Value {
             json!({"ok":true, "code":key.1, "source":source, "button":button})
         }
         Discovery::Cancelled => json!({"ok":false,"error":"cancelled"}),
-        Discovery::Timeout => json!({"ok":false,"error":"timeout"}),
+        Discovery::Timeout => json!({"ok":false,"error":timeout}),
     };
     v["requestId"] = json!(id);
     v["completedAt"] = json!(now());
     v
+}
+
+#[test]
+fn discovery_distinguishes_busy_missing_and_unsupported_buttons() {
+    let mut engine = Engine::new(Config::default(), Default::default());
+    let mut capture = Capture::default();
+    assert_eq!(capture.timeout(false), "timeout");
+    capture.ir_busy = true;
+    assert_eq!(capture.timeout(false), "ir_busy");
+    assert_eq!(capture.timeout(true), "remote_missing");
+    engine.discover(0, 12000);
+    engine.tick(250);
+    for value in [1, 0] {
+        assert_eq!(
+            capture.route(&mut engine, Key(Source::Bluetooth, 116), value, 300, None),
+            Effect::Pass
+        );
+    }
+    engine.tick(12000);
+    let reply = discovery_result(engine.take_result().unwrap(), "id", capture.timeout(false));
+    assert_eq!(reply["error"], "unsupported");
+}
+
+#[test]
+fn mirrored_holds_repeats_and_double_taps_have_one_owner() {
+    let ir = Key(Source::Infrared, 398);
+    let bt = Key(Source::Bluetooth, 398);
+    for (leader, mirror) in [(ir, bt), (bt, ir)] {
+        let mut m = Mirrors::default();
+        for (i, (a, b)) in [(leader, mirror), (mirror, leader)].into_iter().enumerate() {
+            let at = i as u64 * 70;
+            assert!(!m.duplicate(a, 1, at));
+            assert!(m.duplicate(b, 1, at + 10));
+            assert!(!m.duplicate(a, 0, at + 40));
+            assert!(m.duplicate(b, 0, at + 50));
+        }
+        assert!(!m.duplicate(leader, 1, 200));
+        assert!(m.duplicate(mirror, 1, 210));
+        assert!(!m.duplicate(Key(mirror.0, 399), 1, 220));
+        assert!(m.duplicate(mirror, 2, 1300));
+        assert!(!m.duplicate(leader, 2, 1301));
+        assert!(m.duplicate(mirror, 0, 1302));
+        assert!(!m.duplicate(leader, 0, 1303));
+    }
+}
+
+#[test]
+fn delayed_mirrors_pair_once_and_expire_on_timeout_or_device_loss() {
+    let mut m = Mirrors::default();
+    let ir = Key(Source::Infrared, 412);
+    let bt = Key(Source::Bluetooth, 412);
+    for at in [0, 30] {
+        assert!(!m.duplicate(ir, 1, at));
+        assert!(!m.duplicate(ir, 0, at + 10));
+    }
+    for at in [50, 80] {
+        assert!(m.duplicate(bt, 1, at));
+        assert!(m.duplicate(bt, 0, at + 10));
+    }
+    assert!(!m.duplicate(ir, 1, 100));
+    assert!(!m.duplicate(ir, 0, 120));
+    assert!(!m.duplicate(bt, 1, 200));
+    m.detach(bt.0);
+    assert!(!m.duplicate(ir, 1, 210));
+    assert!(m.duplicate(bt, 1, 220));
+    m.detach(bt.0);
+    assert!(!m.duplicate(bt, 1, 230));
 }
 
 fn control(socket: &UnixDatagram) -> io::Result<Option<String>> {
@@ -334,7 +482,7 @@ fn initial_input<T>(
 
 fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv, boot: bool) -> Result<()> {
     let value = store.config()?;
-    let settings = store.settings()?;
+    let settings = store.next_settings()?;
     let mut engine = Engine::new(Config::parse(&value)?, settings);
     let inputs = Inputs::from(settings);
     let mut foreground = None;
@@ -408,9 +556,11 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv, boot: bool) -> Result<()
         "inputDevice":devices.as_ref().and_then(|d|d.path(Source::Bluetooth)),
         "outputDevice":devices.as_ref().and_then(Devices::output_path)});
             let mut request = String::new();
+            let mut capture = Capture::default();
             let start = Instant::now();
             let mut refresh = start;
             let mut phase = engine.phase();
+            let mut mirrors = Mirrors::default();
             let mut retry = start;
 
             while !STOP.load(Ordering::Relaxed) {
@@ -434,7 +584,10 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv, boot: bool) -> Result<()
                         && id != request
                     {
                         request = id.to_owned();
+                        capture.ir_busy = false;
+                        capture.unsupported = false;
                         engine.discover(time, 12000);
+                        refresh = Instant::now();
                     }
                     if store.preview {
                         if let Some(args) = cmd.strip_prefix("key ") {
@@ -444,9 +597,7 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv, boot: bool) -> Result<()
                                 parts.next().and_then(|n| n.parse().ok()),
                             ) {
                                 pending = Some(Event {
-                                    source: if parts.next() == Some("ir")
-                                        && settings.ir_input_enabled
-                                    {
+                                    source: if parts.next() == Some("ir") {
                                         Source::Infrared
                                     } else {
                                         Source::Bluetooth
@@ -460,19 +611,25 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv, boot: bool) -> Result<()
                         }
                     }
                 }
+                let disconnected = devices.is_none() && !store.preview;
+                if disconnected {
+                    engine.expire_discovery();
+                }
                 engine.tick(time);
                 let limit = filter.timer_limit(resolved.as_ref().map_or(time, |event| event.1));
                 while let Some(effect) = engine.take_due(limit) {
                     enqueue(effect)?;
                 }
                 if let Some(result) = engine.take_result() {
-                    updates.publish(1, discovery_result(result, &request));
+                    let timeout = capture.timeout(disconnected);
+                    updates.publish(1, discovery_result(result, &request, timeout));
                 }
                 if Instant::now() >= refresh || phase != engine.phase() {
                     if let Some(d) = devices.as_mut() {
-                        if Instant::now() >= refresh {
-                            let _ = d.reconnect_ir(inputs.infrared);
-                        }
+                        capture.ir_busy = matches!(
+                            d.reconnect_ir(inputs.infrared),
+                            Err(magic_mapper_webos::Error::Io(io::ErrorKind::ResourceBusy))
+                        );
                         state["irInputDevice"] = json!(d.path(Source::Infrared));
                         state["outputDevice"] = json!(d.output_path());
                     } else if store.preview && settings.ir_input_enabled {
@@ -499,6 +656,7 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv, boot: bool) -> Result<()
                         Err(_) => {
                             for source in [Source::Bluetooth, Source::Infrared] {
                                 filter.detach(source);
+                                mirrors.detach(source);
                                 engine.detach(source, time);
                             }
                             devices = None;
@@ -510,6 +668,7 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv, boot: bool) -> Result<()
                         Ok(Readout::Idle) => continue,
                         Ok(Readout::Detached(source)) => {
                             filter.detach(source);
+                            mirrors.detach(source);
                             engine.detach(source, time);
                             refresh = Instant::now();
                             continue;
@@ -528,6 +687,9 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv, boot: bool) -> Result<()
                     thread::sleep(Duration::from_millis(40));
                     continue;
                 } else if let Some(event) = pending.take() {
+                    if event.source == Source::Infrared && inputs.infrared == Mode::Off {
+                        continue;
+                    }
                     event
                 } else {
                     thread::sleep(Duration::from_millis(5));
@@ -535,19 +697,31 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv, boot: bool) -> Result<()
                 };
                 if event.kind() == 0 && event.code() == 3 {
                     filter.detach(event.source);
+                    mirrors.detach(event.source);
                     engine.detach(event.source, time);
                     continue;
                 }
                 let delayed = resolved.is_some();
                 let effect = if let Some(key) = event.key() {
                     let pressed_at = start.elapsed().as_millis() as u64;
+                    // A resolved app lookup is the same event a second time.
+                    if !delayed
+                        && inputs.infrared != Mode::Off
+                        && mirrors.duplicate(key, event.value(), pressed_at)
+                    {
+                        continue;
+                    }
+                    // poll() can cross both the arming and timeout boundaries.
+                    engine.tick(pressed_at);
                     if let Some((_, time, app)) = resolved {
+                        // Only pre-arm downs need an app lookup. They cannot
+                        // count as unsupported attempts in the new prompt.
                         engine.key(key, event.value(), time, app.as_deref())
                     } else if filter.defer(event, pressed_at, &engine, &ask, foreground.as_deref())
                     {
                         continue;
                     } else {
-                        engine.key(key, event.value(), pressed_at, None)
+                        capture.route(&mut engine, key, event.value(), pressed_at, None)
                     }
                 } else {
                     Effect::Pass
@@ -565,6 +739,7 @@ fn serve(store: &Store, socket: &UnixDatagram, tv: &Tv, boot: bool) -> Result<()
                         {
                             for source in [Source::Bluetooth, Source::Infrared] {
                                 filter.detach(source);
+                                mirrors.detach(source);
                                 engine.detach(source, time);
                             }
                             devices = None;

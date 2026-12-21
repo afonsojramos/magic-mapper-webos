@@ -3,6 +3,7 @@
 //! Keep raw status and field values private. They may contain webhook credentials.
 mod backup;
 mod conflicts;
+mod discovery;
 mod rules;
 #[cfg(test)]
 mod rules_tests;
@@ -59,17 +60,17 @@ pub fn label(button: &str) -> String {
     }
     match button {
         "..." => "More actions",
-        "...alt" => "More actions (IR)",
+        "...alt" => "More actions (alternate)",
         "ch_down" => "Channel down",
         "ch_up" => "Channel up",
-        "channels_alt" => "Channels (IR)",
+        "channels_alt" => "Channels (alternate)",
         "disney" => "Disney+",
         "fastforward" => "Fast-forward",
         "google" => "Google Assistant",
         "lg_channels" => "LG Channels",
         "prime" => "Prime Video",
         "rakuten" => "Rakuten TV",
-        "search_alt" => "Search (IR)",
+        "search_alt" => "Search (alternate)",
         "vol_down" => "Volume down",
         "vol_up" => "Volume up",
         "ok" => "OK",
@@ -223,9 +224,9 @@ impl Row {
             | Op::Test
             | Op::Categories
             | Op::Category(_)
-            | Op::App(_)
             | Op::Uninstall
             | Op::Pointer => true,
+            Op::App(app) => app["quick"] != true,
             // Target discovery saves the next key immediately, including a navigation key.
             Op::Choose(id) => !matches!(id.as_str(), "disabled" | "press_button"),
             Op::Field(f) => !matches!(
@@ -278,6 +279,7 @@ pub struct Panel {
     confirmation: Option<crate::recovery::Action>,
     scope: Option<Scope>,
     requires_webhook_id: bool,
+    retry_discovery: bool,
     pub eyebrow: String,
     pub title: String,
     pub hint: String,
@@ -294,9 +296,18 @@ impl Panel {
         index < self.startup.len()
     }
 
-    /// Settings uses compact rows so all groups fit without scrolling.
+    /// Settings and standalone action choices fit all groups without scrolling.
     pub fn visible_rows(&self) -> usize {
-        if self.settings { 8 } else { PANEL_ROWS }
+        if self.settings
+            || matches!(
+                self.rows.first().map(|r| &r.op),
+                Some(Op::Request(Request::Apps))
+            )
+        {
+            8
+        } else {
+            PANEL_ROWS
+        }
     }
 
     fn new(eyebrow: &str, title: &str, hint: &str, rows: Vec<Row>) -> Self {
@@ -306,6 +317,7 @@ impl Panel {
             startup: vec![],
             confirmation: None,
             requires_webhook_id: false,
+            retry_discovery: false,
             eyebrow: eyebrow.to_uppercase(),
             title: title.to_owned(),
             hint: hint.to_owned(),
@@ -559,12 +571,31 @@ impl Model {
             self.select(self.selection().saturating_add_signed((dx + dy) as isize));
         }
     }
+    /// Hosts that can report readiness should take work here, then call
+    /// [Self::discovery_ready] only for the matching armed request. Until
+    /// then, Home and Back still belong to webOS.
+    pub fn take_request(&mut self) -> Option<Request> {
+        let request = self.next.take()?;
+        if matches!(request, Request::Discover { .. }) {
+            self.discovery = None;
+        }
+        Some(request)
+    }
+
+    pub fn discovery_ready(&mut self, target: bool) {
+        self.discovery = Some(if target {
+            DiscoveryPrompt::Target
+        } else {
+            DiscoveryPrompt::Source
+        });
+    }
+
     fn request(&mut self, request: Request) {
-        self.discovery = match request {
-            Request::Discover { target: true } => Some(DiscoveryPrompt::Target),
-            Request::Discover { target: false } => Some(DiscoveryPrompt::Source),
-            _ => None,
-        };
+        if let Request::Discover { target } = request {
+            // Synchronous hosts (including desktop previews) can accept a
+            // button as soon as the request is queued.
+            self.discovery_ready(target);
+        }
         self.busy = true;
         self.next = Some(request);
     }
@@ -594,6 +625,11 @@ impl Model {
                     self.request(Request::Status);
                 } else if checking {
                     self.show_diagnostics();
+                }
+                if let Request::Discover { target } = request
+                    && self.discovery_failure(target, &e)
+                {
+                    return;
                 }
                 self.error = match e.as_str() {
                     "cancelled" => String::new(),
@@ -637,43 +673,16 @@ impl Model {
                     self.show_diagnostics();
                 }
             }
-            Request::Discover { target } => {
-                let key = text(&reply["button"]);
-                let Some(number) = code(key).filter(|n| reply["code"] == *n) else {
-                    self.error = format!("Key {} is not supported.", reply["code"]);
-                    return;
-                };
-                let source = match text(&reply["source"]) {
-                    "bluetooth" => "Bluetooth",
-                    "ir" => "IR",
-                    _ => "Remote",
-                };
-                let detected = format!("Key {number} · {source}");
-                let named = !key.starts_with("code_") || numeric_label(key).is_some();
-                self.picked(key, target);
-                if target && self.error.is_empty() {
-                    // Target discovery immediately saves, so retain the result for the receipt.
-                    self.pending_target = Some(if named {
-                        format!("Copies {detected} · Often labeled {}", label(key))
-                    } else {
-                        format!("Copies {detected}")
-                    });
-                } else if !target && let Some(panel) = self.panels.last_mut() {
-                    panel.eyebrow = detected.to_uppercase();
-                    if named {
-                        panel.hint = if self.status["config"].get(key).is_some() {
-                            format!("Labels vary by region. {}", panel.hint)
-                        } else {
-                            format!(
-                                "Often labeled {}. Labels vary by remote and region.",
-                                label(key)
-                            )
-                        };
-                    }
-                }
+            Request::Discover { target } => self.detected(target, &reply),
+            Request::Install if self.running() && reply["firstSetup"] == true => {
+                self.panels.clear();
+                self.select_home(1);
+                self.request(Request::Discover { target: false });
             }
             Request::Apps => {
                 let choosing_rule = matches!(self.selected(), Some(Op::PickApp));
+                let quick =
+                    !self.launcher && matches!(self.selected(), Some(Op::Request(Request::Apps)));
                 let mut rows: Vec<_> = list(&reply["apps"])
                     .iter()
                     .filter_map(|app| {
@@ -689,6 +698,8 @@ impl Model {
                             id,
                             if choosing_rule {
                                 Op::AddRule(id.into())
+                            } else if quick {
+                                Op::App(json!({"id":id,"title":title,"quick":true}))
                             } else {
                                 Op::App(json!({"id":id,"title":title}))
                             },
@@ -711,6 +722,8 @@ impl Model {
                     },
                     if choosing_rule {
                         "Use the action while this app is open."
+                    } else if quick {
+                        "Select an app to save this action."
                     } else {
                         "Choose an app installed on this TV."
                     },
@@ -778,8 +791,6 @@ impl Model {
     }
     fn settings(&mut self) {
         let settings = &self.status["settings"];
-        let ir = settings["ir_input_enabled"] == true;
-        let missing = ir && self.running() && self.status["irInputDevice"].is_null();
         let logs = Row::new("View recent log", "", Op::Request(Request::Logs));
         let uninstall = Row::new("Uninstall Magic Mapper", "", Op::Uninstall);
         let done = Row::new("Done", "", Op::Close);
@@ -801,17 +812,6 @@ impl Model {
             ]
         } else {
             let blocked = settings["block_mouse"] == true;
-            let ir_input = Row::new(
-                "IR remote input",
-                if missing {
-                    "No IR receiver detected"
-                } else if ir {
-                    "On · Works when Bluetooth is off"
-                } else {
-                    "Off · Also listen for infrared presses"
-                },
-                Op::Request(Request::Settings(json!({"ir_input_enabled":!ir}))),
-            );
             let toggle = if self.running() || self.waiting_for_remote() {
                 Row::new("Stop mapper", "", Op::Request(Request::Stop))
             } else {
@@ -819,7 +819,7 @@ impl Model {
             };
             let buttons = Row::new(
                 "Choose a button by name",
-                "Includes Back and alternate IR keys",
+                "Includes Back and alternate buttons",
                 Op::ListButtons(false),
             );
             let backup = Row::new(
@@ -838,14 +838,14 @@ impl Model {
                     },
                     Op::Pointer,
                 );
-                vec![pointer, ir_input, toggle, logs, buttons, backup, done]
+                vec![pointer, toggle, logs, buttons, backup, done]
             } else {
                 let pointer = Row::new(
                     "Magic Remote pointer",
                     if blocked { "Off" } else { "On" },
                     Op::Request(Request::Settings(json!({"block_mouse": !blocked}))),
                 );
-                vec![pointer, ir_input, buttons, toggle, backup, logs, uninstall]
+                vec![pointer, buttons, toggle, backup, logs, uninstall]
             }
         };
         if !self.launcher {
@@ -872,24 +872,34 @@ impl Model {
         let mut rows: Vec<_> = list(&catalog()["categories"])
             .iter()
             .map(|c| {
+                if !self.launcher && c["id"] == "common" {
+                    return Row::new(
+                        "Basic",
+                        "Disable or copy a button, play media, or pass app parameters.",
+                        Op::Category("common".into()),
+                    );
+                }
                 Row::new(
-                    if !self.launcher && c["id"] == "common" {
-                        "Basic"
-                    } else {
-                        text(&c["title"])
-                    },
+                    text(&c["title"]),
                     text(&c["summary"]),
                     Op::Category(text(&c["id"]).to_owned()),
                 )
             })
             .collect();
+        if !self.launcher {
+            rows.insert(0, Row::new("Open an app", "", Op::Request(Request::Apps)));
+        }
         if extras {
             self.extra_rows(&mut rows, &scope, true);
         }
         let mut panel = Panel::new(
             &self.context_for(&scope),
             "What should it do?",
-            "Choose a group. Back returns one level.",
+            if self.launcher {
+                "Choose a group. Back returns one level."
+            } else {
+                "Choose an action. Back returns one level."
+            },
             rows,
         );
         panel.scope = Some(scope);
@@ -917,8 +927,7 @@ impl Model {
                 "Changing navigation buttons can prevent you from controlling the TV. Keep another way to navigate available.",
             )
         };
-        self.panels
-            .push(Panel::new("Magic Remote", title, hint, rows));
+        self.panels.push(Panel::new("", title, hint, rows));
     }
 
     fn picked(&mut self, key: &str, target: bool) {
@@ -945,7 +954,11 @@ impl Model {
             .map(|a| {
                 let missing = a["requires"] == "piccap" && !self.piccap;
                 Row::new(
-                    text(&a["title"]),
+                    if !self.launcher && a["id"] == "launch_app" {
+                        "Open an app with parameters"
+                    } else {
+                        text(&a["title"])
+                    },
                     if missing {
                         "PicCap is unavailable"
                     } else {
@@ -1194,6 +1207,11 @@ impl Model {
             return;
         }
         let Some(op) = self.selected() else { return };
+        // Replace recovery with the requested screen. Back returns to the
+        // original action, even after several failed attempts.
+        if self.panels.last().is_some_and(|p| p.retry_discovery) {
+            self.panels.pop();
+        }
         match op {
             Op::Request(job) => {
                 if !self.launcher
@@ -1289,6 +1307,9 @@ impl Model {
                 _ if id == "disabled" => self.save(Some(json!("disabled"))),
                 _ => self.editor(&id, None),
             },
+            Op::App(app) if app["quick"] == true => self.save(Some(json!({
+                "function":"launch_app","inputs":{"app_id":app["id"],"app_title":app["title"]}
+            }))),
             Op::App(app) => self.editor("launch_app", Some(app)),
             Op::Field(field) => self.enter(field),
             Op::Save | Op::Test
@@ -1378,7 +1399,6 @@ mod tests {
         assert!(m.rows().len() <= m.panels[0].visible_rows());
         for (i, title) in [
             "Magic Remote pointer",
-            "IR remote input",
             "Choose a button by name",
             "Stop mapper",
             "Backup and restore",
@@ -1392,7 +1412,7 @@ mod tests {
             assert_eq!(m.rows()[i].title, *title);
             m.select(i);
             m.move_focus(1, 0);
-            if i == 6 {
+            if i == 5 {
                 let request = m.next.take().unwrap();
                 assert!(matches!(request, Request::Status));
                 m.complete(
@@ -1400,12 +1420,12 @@ mod tests {
                     Ok(json!({"mapperDiagnostics":crate::diagnostics::Report::default()})),
                 );
             }
-            if i == 5 {
+            if i == 4 {
                 let request = m.next.take().unwrap();
                 assert!(matches!(request, Request::Logs));
                 m.complete(request, Ok(json!({"log":""})));
             }
-            if matches!(i, 2 | 4..=7) {
+            if matches!(i, 1 | 3..=6) {
                 assert_eq!(m.panels.len(), 2);
                 m.move_focus(-1, 0);
             } else {
@@ -1423,7 +1443,7 @@ mod tests {
         let mut m = model(json!({}));
         m.select(0);
         m.activate();
-        m.select(3);
+        m.select(2);
         for active in [false, true] {
             m.activate();
             let request = m.next.take().unwrap();
@@ -1435,9 +1455,9 @@ mod tests {
                 request,
                 Ok(json!({"status":{"installed":true,"active":active,"config":{}}})),
             );
-            assert_eq!(m.selection(), 3);
+            assert_eq!(m.selection(), 2);
             assert_eq!(
-                m.rows()[3].title,
+                m.rows()[2].title,
                 if active {
                     "Stop mapper"
                 } else {
@@ -1448,7 +1468,7 @@ mod tests {
     }
 
     #[test]
-    fn discovery_identifies_the_physical_key_and_transport_before_saving() {
+    fn discovery_identifies_the_key_before_saving() {
         let mut m = model(json!({}));
         let source = Request::Discover { target: false };
         m.complete(
@@ -1456,14 +1476,14 @@ mod tests {
             Ok(json!({"button":"netflix","code":1037,"source":"ir"})),
         );
         let panel = m.panels.last().unwrap();
-        assert_eq!(panel.eyebrow, "KEY 1037 · IR");
+        assert_eq!(panel.eyebrow, "KEY 1037");
         assert!(panel.hint.contains("Often labeled Netflix"));
         m.back();
         m.complete(
             source.clone(),
             Ok(json!({"button":"code_1040","code":1040,"source":"bluetooth"})),
         );
-        assert_eq!(m.panels.last().unwrap().eyebrow, "KEY 1040 · BLUETOOTH");
+        assert_eq!(m.panels.last().unwrap().eyebrow, "KEY 1040");
         assert_eq!(label("code_1040"), "Key 1040");
         m.complete(
             Request::Discover { target: true },
@@ -1475,7 +1495,7 @@ mod tests {
         assert_eq!(edit["key"], "code_1040");
         assert_eq!(edit["binding"]["inputs"]["button"], "code_1041");
         m.complete(Request::Configure(edit), Ok(json!({})));
-        assert_eq!(m.toast, "Copies Key 1041 · IR");
+        assert_eq!(m.toast, "Copies Key 1041");
         for bad in [
             json!({"button":"netflix","code":1040}),
             json!({"button":"code_1198","code":1198}),

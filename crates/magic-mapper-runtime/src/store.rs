@@ -109,6 +109,16 @@ pub fn digest(config: &Value) -> String {
     format!("{:x}", Sha256::digest(canonical.as_bytes()))[..12].to_owned()
 }
 
+// Keep the existing strict schema readable by older controllers. Omit the
+// default exclusive mode so a new explicit Off is distinct from legacy files.
+pub fn stored_settings(settings: Settings) -> Value {
+    if !settings.ir_input_enabled && settings.ir_exclusive_mode {
+        json!({"block_mouse":settings.block_mouse, "ir_input_enabled":false})
+    } else {
+        json!(settings)
+    }
+}
+
 impl Store {
     pub fn new(preview: Option<PathBuf>, controller: PathBuf) -> Result<Self> {
         if let Some(dir) = preview {
@@ -183,11 +193,36 @@ impl Store {
         Ok(config)
     }
     pub fn settings(&self) -> Result<Settings> {
-        if !self.path(SETTINGS).try_exists()? {
-            return Ok(Settings::default());
-        }
-        Ok(serde_json::from_value(read(&self.path(SETTINGS))?)?)
+        self.read_settings(false)
     }
+
+    /// Migrate on the next start or settings edit, never during a status
+    /// check of an older running mapper. Preserve hand-written overrides.
+    pub fn next_settings(&self) -> Result<Settings> {
+        self.read_settings(true)
+    }
+
+    fn read_settings(&self, upgrade: bool) -> Result<Settings> {
+        let mut value = if self.path(SETTINGS).try_exists()? {
+            read(&self.path(SETTINGS))?
+        } else {
+            json!({})
+        };
+        if let Some(fields) = value.as_object_mut() {
+            // Previous controllers always wrote all three fields, even when
+            // nobody touched the toggle. An explicit new Off omits the default mode.
+            if upgrade
+                && fields.contains_key("block_mouse")
+                && fields.get("ir_exclusive_mode") == Some(&Value::Bool(true))
+                && fields.get("ir_input_enabled") == Some(&Value::Bool(false))
+            {
+                fields.insert("ir_input_enabled".into(), json!(true));
+            }
+            fields.entry("ir_input_enabled").or_insert(json!(true));
+        }
+        Ok(serde_json::from_value(value)?)
+    }
+
     pub(crate) fn hook_script(&self, name: &str) -> Result<Option<String>> {
         let path = self.hooks.join(name);
         // A non-regular or invalid script occupies the name but can never
