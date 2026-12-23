@@ -68,7 +68,7 @@ fn service_calls_match_recorded_python_actions() {
         .unwrap()
         .iter()
         .map(|action| action["id"].as_str().unwrap())
-        .filter(|id| *id != "luna_call")
+        .filter(|id| !matches!(*id, "luna_call" | "toggle_bluetooth_audio"))
         .collect();
     let mut versions = Vec::new();
     for fixture in [
@@ -106,7 +106,7 @@ fn service_calls_match_recorded_python_actions() {
 fn every_catalog_action_uses_its_tv_contract() {
     let mut tv = Mock {
         major: 10,
-        reply: json!({"settings":{"eyeComfortMode":"off","backlight":"99","energySaving":"max"},"isRunning":true}),
+        reply: json!({"settings":{"eyeComfortMode":"off","backlight":"99","energySaving":"max"},"isRunning":true,"connected":false}),
         bluetooth_active: false,
         refused: Vec::new(),
         refusal: Error::Rejected,
@@ -173,6 +173,15 @@ fn every_catalog_action_uses_its_tv_contract() {
             json!({"notifications":true}),
             json!(["bluetooth",["com.webos.notification/createToast",{"message":"Bluetooth: on"}]]),
         ),
+        (
+            "toggle_bluetooth_audio",
+            json!({"address":"F8:4E:17:E6:22:D2","notifications":true}),
+            json!([
+                ["com.webos.service.bluetooth2/a2dp/getStatus",{"address":"f8:4e:17:e6:22:d2"}],
+                ["com.webos.service.bluetooth2/a2dp/connect",{"address":"f8:4e:17:e6:22:d2"}],
+                ["com.webos.notification/createToast",{"message":"Bluetooth audio: connected"}]
+            ]),
+        ),
     ];
     let picture = [
         ("increase_oled_light", json!({}), json!({"backlight":100})),
@@ -238,6 +247,24 @@ fn every_catalog_action_uses_its_tv_contract() {
             );
         }
     }
+    let mut connected_tv = Mock {
+        major: 10,
+        reply: json!({"connected":true}),
+        bluetooth_active: true,
+        calls: Default::default(),
+    };
+    assert_eq!(
+        json!(connected_tv.run(
+            "toggle_bluetooth_audio",
+            json!({"address":"F8:4E:17:E6:22:D2","disconnect_output":"tv_speaker","notifications":true})
+        )),
+        json!([
+            ["com.webos.service.bluetooth2/a2dp/getStatus",{"address":"f8:4e:17:e6:22:d2"}],
+            ["com.webos.service.bluetooth2/a2dp/disconnect",{"address":"f8:4e:17:e6:22:d2"}],
+            ["com.webos.service.audio/setSoundOutput",{"soundOutput":"tv_speaker"}],
+            ["com.webos.notification/createToast",{"message":"Bluetooth audio: disconnected"}]
+        ]),
+    );
 }
 
 fn energy_tv(current: &str, refused: &[&str], refusal: Error) -> Mock {
