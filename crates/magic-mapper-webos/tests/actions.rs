@@ -260,6 +260,7 @@ fn every_catalog_action_uses_its_tv_contract() {
         )),
         json!([
             ["com.webos.service.bluetooth2/a2dp/getStatus",{"address":"f8:4e:17:e6:22:d2"}],
+            119,
             ["com.webos.service.bluetooth2/a2dp/disconnect",{"address":"f8:4e:17:e6:22:d2"}],
             ["com.webos.service.audio/setSoundOutput",{"soundOutput":"tv_speaker"}],
             ["com.webos.notification/createToast",{"message":"Bluetooth audio: disconnected"}]

@@ -149,6 +149,7 @@ pub fn execute(tv: &impl Services, action: &Action) -> Result<()> {
             let status=tv.luna("com.webos.service.bluetooth2/a2dp/getStatus",json!({"address":&address}))?;
             let connected=status["connected"].as_bool().ok_or(Error::InvalidResponse)?;
             if connected {
+                tv.press(code("pause").unwrap())?;
                 tv.luna("com.webos.service.bluetooth2/a2dp/disconnect",json!({"address":&address}))?;
                 tv.luna("com.webos.service.audio/setSoundOutput",json!({"soundOutput":output}))?;
                 notify("Bluetooth audio: disconnected".into())
