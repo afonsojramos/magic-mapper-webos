@@ -179,11 +179,11 @@ fn every_catalog_action_uses_its_tv_contract() {
         ),
         (
             "toggle_bluetooth_audio",
-            json!({"address":"F8:4E:17:E6:22:D2","notifications":true}),
+            json!({"address":"AA:BB:CC:DD:EE:FF","notifications":true}),
             json!([
-                ["com.webos.service.bluetooth2/a2dp/getStatus",{"address":"f8:4e:17:e6:22:d2"}],
-                ["com.webos.service.bluetooth2/a2dp/connect",{"address":"f8:4e:17:e6:22:d2"}],
-                ["com.webos.notification/createToast",{"message":"Bluetooth audio: connected"}]
+                ["com.webos.service.bluetooth2/a2dp/getStatus",{"address":"aa:bb:cc:dd:ee:ff"}],
+                ["com.webos.service.btaudiosrc/connect",{"address":"aa:bb:cc:dd:ee:ff"}],
+                ["com.webos.notification/createToast",{"message":"Bluetooth audio: connecting"}]
             ]),
         ),
     ];
@@ -328,6 +328,45 @@ fn energy_cycle_stops_on_failures_other_than_refusal() {
         let (result, attempts) = energy_attempts(&tv, json!({}));
         assert_eq!(result, Err(error));
         assert_eq!(attempts, [json!("off")], "{error:?}");
+    }
+}
+
+#[test]
+fn bluetooth_audio_only_retries_a_missing_sound_out_method() {
+    let address = "aa:bb:cc:dd:ee:ff";
+    let action = Action::parse(&json!({
+        "function":"toggle_bluetooth_audio",
+        "inputs":{"address":address,"notifications":true}
+    }))
+    .unwrap();
+    for error in [
+        Error::Missing,
+        Error::Rejected,
+        Error::Deadline,
+        Error::InvalidResponse,
+        Error::Cancelled,
+    ] {
+        let tv = Mock {
+            major: 4,
+            reply: json!({"connected":false,"returnValue":true}),
+            bluetooth_active: false,
+            refused: vec![json!("com.webos.service.btaudiosrc/connect")],
+            refusal: error,
+            calls: Default::default(),
+        };
+        let result = execute(&tv, &action);
+        let mut expected = vec![
+            json!(["com.webos.service.bluetooth2/a2dp/getStatus",{"address":address}]),
+            json!(["com.webos.service.btaudiosrc/connect",{"address":address}]),
+        ];
+        if error == Error::Missing {
+            assert_eq!(result, Ok(()));
+            expected.push(json!(["com.webos.service.bluetooth2/a2dp/connect",{"address":address}]));
+            expected.push(json!(["com.webos.notification/createToast",{"message":"Bluetooth audio: connecting"}]));
+        } else {
+            assert_eq!(result, Err(error));
+        }
+        assert_eq!(tv.calls.take(), expected, "{error:?}");
     }
 }
 

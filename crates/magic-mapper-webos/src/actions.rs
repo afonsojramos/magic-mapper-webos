@@ -5,6 +5,8 @@ use crate::{
 use serde_json::{Value, json};
 use std::time::Duration;
 
+pub(crate) const BT_AUDIO_CONNECT: &str = "com.webos.service.btaudiosrc/connect";
+
 pub trait Services {
     fn major(&self) -> u32;
     fn luna(&self, endpoint: &'static str, payload: Value) -> Result<Value>;
@@ -159,8 +161,14 @@ pub fn execute(tv: &impl Services, action: &Action) -> Result<()> {
                 }?;
                 notify("Bluetooth audio: disconnected".into())
             } else {
-                tv.luna("com.webos.service.bluetooth2/a2dp/connect",json!({"address":&address}))?;
-                notify("Bluetooth audio: connected".into())
+                // LG Sound Out also routes audio. A raw A2DP link can leave the TV
+                // on its speakers waiting for confirmation. Both calls can be async.
+                let payload=json!({"address":address});
+                match tv.luna(BT_AUDIO_CONNECT,payload.clone()) {
+                    Err(Error::Missing)=>tv.luna("com.webos.service.bluetooth2/a2dp/connect",payload),
+                    other=>other,
+                }?;
+                notify("Bluetooth audio: connecting".into())
             }
         }
         _=>Err(Error::Missing)

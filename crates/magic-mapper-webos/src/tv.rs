@@ -1,5 +1,6 @@
 use crate::{
     Error, Result, Services,
+    actions::BT_AUDIO_CONNECT,
     process::{self, Input},
 };
 use serde_json::Value;
@@ -65,15 +66,37 @@ fn response(mut stream: &[u8]) -> Option<Value> {
     last
 }
 
-fn parse_reply(success: bool, stdout: &[u8], stderr: &[u8]) -> (Result<Value>, Option<i64>) {
+fn parse_reply(
+    endpoint: &str,
+    success: bool,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> (Result<Value>, Option<i64>) {
     if let Some(v) = response(stderr).or_else(|| response(stdout)) {
         if v["returnValue"] == false {
+            // A refusal or timeout may follow a delivered connect request. Only
+            // explicit LS2 lookup failures are safe to retry via the A2DP API.
+            let missing = endpoint == BT_AUDIO_CONNECT
+                && matches!(
+                    v["errorText"].as_str().map(|s| s.trim_end_matches('.')),
+                    Some(
+                        "Service does not exist: com.webos.service.btaudiosrc"
+                            | r#"Unknown method "connect" for category "/""#
+                    )
+                );
             return (
-                Err(Error::Rejected),
+                Err(if missing {
+                    Error::Missing
+                } else {
+                    Error::Rejected
+                }),
                 v["errorCode"]
                     .as_i64()
                     .or_else(|| v["errorCode"].as_str()?.parse().ok()),
             );
+        }
+        if endpoint == BT_AUDIO_CONNECT && v["returnValue"] != true {
+            return (Err(Error::InvalidResponse), None);
         }
         return (Ok(v), None);
     }
@@ -88,7 +111,7 @@ fn parse_reply(success: bool, stdout: &[u8], stderr: &[u8]) -> (Result<Value>, O
 }
 
 pub fn luna_reply(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<Value> {
-    parse_reply(success, stdout, stderr).0
+    parse_reply("", success, stdout, stderr).0
 }
 
 #[derive(Default)]
@@ -204,7 +227,7 @@ impl Tv {
             .ok()
             .map(|o| (o.success, o.stdout.len(), o.stderr.len()));
         let (result, code) = match output {
-            Ok(out) => parse_reply(out.success, &out.stdout, &out.stderr),
+            Ok(out) => parse_reply(endpoint, out.success, &out.stdout, &out.stderr),
             Err(error) => (Err(error), None),
         };
         if let Some(trace) = &self.trace {
@@ -515,6 +538,30 @@ fn reads_timing_replies_and_regular_luna_responses() {
     );
     assert_eq!(luna_args(10, "x", &Value::Null)[0], "-t");
     assert_eq!(luna_args(9, "x", &Value::Null)[0], "-n");
+}
+
+#[test]
+fn only_explicit_sound_out_lookup_failures_allow_a_second_connect() {
+    let missing = br#"{"returnValue":false,"errorCode":-1,"errorText":"Service does not exist: com.webos.service.btaudiosrc."}"#;
+    let unknown = br#"timingServiceResponse {"returnValue":false,"errorCode":-1,"errorText":"Unknown method \"connect\" for category \"/\""}"#;
+    let denied = br#"{"returnValue":false,"errorCode":-1,"errorText":"Access denied"}"#;
+    assert_eq!(
+        parse_reply(BT_AUDIO_CONNECT, false, missing, b"").0,
+        Err(Error::Missing)
+    );
+    assert_eq!(
+        parse_reply(BT_AUDIO_CONNECT, true, b"", unknown).0,
+        Err(Error::Missing)
+    );
+    assert_eq!(
+        parse_reply(BT_AUDIO_CONNECT, true, denied, b"").0,
+        Err(Error::Rejected)
+    );
+    assert_eq!(
+        parse_reply(BT_AUDIO_CONNECT, true, b"{}", b"").0,
+        Err(Error::InvalidResponse)
+    );
+    assert_eq!(luna_reply(false, missing, b""), Err(Error::Rejected));
 }
 
 #[test]
