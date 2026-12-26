@@ -151,7 +151,12 @@ pub fn execute(tv: &impl Services, action: &Action) -> Result<()> {
             if connected {
                 tv.press(code("pause").unwrap())?;
                 tv.luna("com.webos.service.bluetooth2/a2dp/disconnect",json!({"address":&address}))?;
-                tv.luna("com.webos.service.audio/setSoundOutput",json!({"soundOutput":output}))?;
+                // webOS 4 has no audio/setSoundOutput ("Unknown method", a refusal). Its
+                // apiadapter changeSoundOutput takes the same output values.
+                match tv.luna("com.webos.service.audio/setSoundOutput",json!({"soundOutput":output})) {
+                    Err(Error::Rejected)=>tv.luna("com.webos.service.apiadapter/audio/changeSoundOutput",json!({"output":output})),
+                    other=>other,
+                }?;
                 notify("Bluetooth audio: disconnected".into())
             } else {
                 tv.luna("com.webos.service.bluetooth2/a2dp/connect",json!({"address":&address}))?;
