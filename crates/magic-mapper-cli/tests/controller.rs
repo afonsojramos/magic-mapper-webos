@@ -3,9 +3,11 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Read,
     os::unix::net::UnixDatagram,
     path::PathBuf,
-    process::Command,
+    process::{Command, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -54,6 +56,35 @@ impl Drop for Preview {
 }
 fn encode(v: Value) -> String {
     STANDARD.encode(v.to_string())
+}
+
+#[test]
+fn mapper_releases_descriptors_inherited_from_its_launcher() {
+    let p = Preview::new("descriptors");
+    // The duplicate stands in for a service socket without close-on-exec.
+    // The pipe reaches end of file only when every process has released it.
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", r#"exec "$0" "$@" 9>&1"#])
+        .arg(env!("CARGO_BIN_EXE_mapperctl"))
+        .arg("--preview")
+        .arg(&p.0)
+        .arg("install")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut reply = String::new();
+        out.read_to_string(&mut reply).unwrap();
+        let _ = sender.send(reply);
+    });
+    assert!(child.wait().unwrap().success());
+    let reply = receiver
+        .recv_timeout(Duration::from_secs(4))
+        .expect("the mapper still holds its launcher's descriptor");
+    assert_eq!(serde_json::from_str::<Value>(&reply).unwrap()["ok"], true);
+    assert_eq!(p.ok(&["status"])["status"]["active"], true);
 }
 
 #[test]

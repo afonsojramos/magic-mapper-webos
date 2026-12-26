@@ -79,6 +79,24 @@ pub(crate) fn status(store: &Store) -> Result<Value> {
     Ok(state)
 }
 
+/// Lists the open descriptors after the standard streams.
+fn inherited_descriptors() -> io::Result<Vec<libc::c_int>> {
+    let dir = if cfg!(target_os = "linux") {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
+    let mut open = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        if let Some(fd) = entry?.file_name().to_str().and_then(|n| n.parse().ok())
+            && fd > libc::STDERR_FILENO
+        {
+            open.push(fd);
+        }
+    }
+    Ok(open)
+}
+
 fn spawn(store: &Store, cmd: &str) -> Result<std::process::Child> {
     let mut child = Command::new(&store.controller);
     if store.preview {
@@ -93,9 +111,19 @@ fn spawn(store: &Store, cmd: &str) -> Result<std::process::Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // SAFETY: setsid is async-signal-safe and touches no Rust shared state.
+    // Homebrew Channel's service leaks its Luna sockets into commands it runs.
+    // If the mapper kept them, the hub would treat the service as alive after it
+    // exits and never start it again. List them here because reading a directory
+    // allocates, which is unsafe between fork and exec.
+    let inherited = inherited_descriptors()?;
+    // SAFETY: fcntl and setsid are async-signal-safe and touch no Rust shared state.
     unsafe {
-        child.pre_exec(|| {
+        child.pre_exec(move || {
+            for &fd in &inherited {
+                // Closing would break the pipe that reports a failed exec. Ignore
+                // errors: the listed directory handle is already closed.
+                libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
             if libc::setsid() == -1 {
                 Err(io::Error::last_os_error())
             } else {
