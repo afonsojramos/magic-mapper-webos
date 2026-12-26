@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-webos-v1.1.0...magic-mapper-webos-v1.1.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **webos:** skip energy modes the TV refuses when cycling ([#67](https://github.com/afonsojramos/magic-mapper-webos/issues/67)) ([75febdb](https://github.com/afonsojramos/magic-mapper-webos/commit/75febdb27d07da54237db1658c7cca7fd7ff37d5))
+
 ## [1.1.0](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-webos-v1.0.2...magic-mapper-webos-v1.1.0) (2026-12-21)
 
 
