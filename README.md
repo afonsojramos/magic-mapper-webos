@@ -49,14 +49,19 @@ internet and avoid installing LG's Developer Mode app on a rooted TV.
 
 ## Installing from Homebrew Channel
 
-1. In **Homebrew Channel**, choose **Add repository** and enter this URL.
+1. In **Homebrew Channel**, install **Magic Mapper** from the app list.
+2. Open it and choose **Set up mapper**. It starts now and at boot.
 
-   ```text
-   https://raw.githubusercontent.com/afonsojramos/magic-mapper-webos/feed/repo.json
-   ```
+The official Homebrew Channel listing requires webOS 7.4 or newer. On an older TV, choose
+**Add repository** in Homebrew Channel and enter this URL first:
 
-2. Install **Magic Mapper** from the app list.
-3. Open it and choose **Set up mapper**. It starts now and at boot.
+```text
+https://raw.githubusercontent.com/afonsojramos/magic-mapper-webos/feed/repo.json
+```
+
+On webOS 4, Homebrew Channel cannot load repositories hosted on GitHub yet
+([webos-homebrew-channel#307](https://github.com/webosbrew/webos-homebrew-channel/issues/307)).
+Use [manual installation](#manual-installation) there.
 
 [Manual installation](#manual-installation) · [Switching mappers](#check-for-other-mappers)
 
@@ -210,8 +215,6 @@ runs `show_display_info` with no inputs.
 
 Download an IPK from the
 [GitHub releases page](https://github.com/afonsojramos/magic-mapper-webos/releases/latest).
-If Homebrew Channel blocks redirects from `mm.afonsojramos.me` or GitHub Releases,
-use the [direct repository URL](#installing-from-homebrew-channel).
 
 <details>
 <summary>Install the IPK with webOS Dev Manager or the command line</summary>
