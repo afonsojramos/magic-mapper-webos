@@ -143,6 +143,26 @@ pub fn execute(tv: &impl Services, action: &Action) -> Result<()> {
             Ok(on)=>notify(format!("Bluetooth: {}",if on{"on"}else{"off"})),
             Err(e)=>{let _=notify("Bluetooth toggle failed".into());Err(e)}
         },
+        "toggle_bluetooth_audio"=>{
+            let address=text("address").to_ascii_lowercase();
+            let output=v["disconnect_output"].as_str().unwrap_or("tv_speaker");
+            let status=tv.luna("com.webos.service.bluetooth2/a2dp/getStatus",json!({"address":&address}))?;
+            let connected=status["connected"].as_bool().ok_or(Error::InvalidResponse)?;
+            if connected {
+                tv.press(code("pause").unwrap())?;
+                tv.luna("com.webos.service.bluetooth2/a2dp/disconnect",json!({"address":&address}))?;
+                // webOS 4 has no audio/setSoundOutput ("Unknown method", a refusal). Its
+                // apiadapter changeSoundOutput takes the same output values.
+                match tv.luna("com.webos.service.audio/setSoundOutput",json!({"soundOutput":output})) {
+                    Err(Error::Rejected)=>tv.luna("com.webos.service.apiadapter/audio/changeSoundOutput",json!({"output":output})),
+                    other=>other,
+                }?;
+                notify("Bluetooth audio: disconnected".into())
+            } else {
+                tv.luna("com.webos.service.bluetooth2/a2dp/connect",json!({"address":&address}))?;
+                notify("Bluetooth audio: connected".into())
+            }
+        }
         _=>Err(Error::Missing)
     }
 }

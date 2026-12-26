@@ -258,7 +258,7 @@ impl Preview<'_> {
         self.ui(&[
             "ok,key=1040,expect=What should it do?",
             &capture("regional"),
-            "down,down,down,ok,down,down,down,down,ok,expect=Call a Luna service,right,right,right",
+            "down,down,down,ok,down,down,down,down,down,ok,expect=Call a Luna service,right,right,right",
             &capture("luna"),
             "down,down,ok",
             HOME,
@@ -278,7 +278,7 @@ impl Preview<'_> {
             "left,left",
             HOME,
         ])?;
-        let preset = "ok,key=398,down,down,down,ok,down,down,down,down,down,ok,expect=Home Assistant,ok,text=demo";
+        let preset = "ok,key=398,down,down,down,ok,down,down,down,down,down,down,ok,expect=Home Assistant,ok,text=demo";
         self.ui(&[
             preset,
             DONE,
@@ -405,6 +405,7 @@ impl Preview<'_> {
                             let text = match field["name"].as_str() {
                                 Some("url") => Some("https://example.test"),
                                 Some("ip") => Some("127.0.0.1"),
+                                Some("address") => Some("aa:bb:cc:dd:ee:ff"),
                                 Some("port") => Some("1234"),
                                 Some("command") => Some("hello"),
                                 _ => None,

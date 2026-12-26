@@ -401,6 +401,41 @@
       ]
     },
     {
+      "id": "toggle_bluetooth_audio",
+      "category": "automation",
+      "title": "Toggle Bluetooth audio device",
+      "summary": "Connect or disconnect a paired Bluetooth audio device by address and restore TV speakers on disconnect.",
+      "editor": "fields",
+      "inputs": [
+        {
+          "name": "address",
+          "label": "Device address",
+          "type": "string",
+          "required": true,
+          "placeholder": "aa:bb:cc:dd:ee:ff"
+        },
+        {
+          "name": "disconnect_output",
+          "label": "Output after disconnect",
+          "type": "choice",
+          "default": "tv_speaker",
+          "options": [
+            { "value": "tv_speaker", "label": "TV speakers" },
+            { "value": "external_optical", "label": "Optical" },
+            { "value": "external_arc", "label": "HDMI ARC" },
+            { "value": "external_speaker", "label": "External speaker" },
+            { "value": "headphone", "label": "Wired headphones" }
+          ]
+        },
+        {
+          "name": "notifications",
+          "label": "Show confirmation",
+          "type": "boolean",
+          "default": true
+        }
+      ]
+    },
+    {
       "id": "play_media",
       "category": "common",
       "title": "Play media from a URL",

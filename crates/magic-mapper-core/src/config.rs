@@ -108,6 +108,13 @@ impl Action {
                 return Err("Enter an HTTP or HTTPS media URL with a host".into());
             }
         }
+        if function == "toggle_bluetooth_audio" {
+            let addr = inputs["address"].as_str().unwrap_or_default().trim();
+            if !valid_bt_address(addr) {
+                return Err("Enter a Bluetooth address like aa:bb:cc:dd:ee:ff".into());
+            }
+            inputs["address"] = Value::String(addr.to_ascii_lowercase());
+        }
         if function == "luna_call" {
             luna_endpoint(&inputs)?;
         }
@@ -127,6 +134,15 @@ impl Action {
             app,
         })
     }
+}
+
+fn valid_bt_address(addr: &str) -> bool {
+    let mut parts = addr.split(':');
+    (0..6).all(|_| {
+        parts
+            .next()
+            .is_some_and(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+    }) && parts.next().is_none()
 }
 
 fn valid_media_url(url: &str) -> bool {

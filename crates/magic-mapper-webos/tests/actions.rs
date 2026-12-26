@@ -16,7 +16,8 @@ struct Mock {
     major: u32,
     reply: Value,
     bluetooth_active: bool,
-    /// setSystemSettings payloads the fake TV refuses, as some models refuse an energy mode.
+    /// Endpoints, or setSystemSettings payloads, that the fake TV refuses. Some models refuse
+    /// an energy mode, and webOS 4 has no audio/setSoundOutput.
     refused: Vec<Value>,
     /// The error a refused payload returns.
     refusal: Error,
@@ -38,7 +39,10 @@ impl Services for Mock {
     }
     fn luna(&self, endpoint: &'static str, payload: Value) -> Result<Value> {
         self.record(json!([endpoint, payload.clone()]));
-        if endpoint.ends_with("setSystemSettings") && self.refused.contains(&payload["settings"]) {
+        if self.refused.contains(&json!(endpoint))
+            || endpoint.ends_with("setSystemSettings")
+                && self.refused.contains(&payload["settings"])
+        {
             return Err(self.refusal);
         }
         Ok(self.reply.clone())
@@ -68,7 +72,7 @@ fn service_calls_match_recorded_python_actions() {
         .unwrap()
         .iter()
         .map(|action| action["id"].as_str().unwrap())
-        .filter(|id| *id != "luna_call")
+        .filter(|id| !matches!(*id, "luna_call" | "toggle_bluetooth_audio"))
         .collect();
     let mut versions = Vec::new();
     for fixture in [
@@ -106,7 +110,7 @@ fn service_calls_match_recorded_python_actions() {
 fn every_catalog_action_uses_its_tv_contract() {
     let mut tv = Mock {
         major: 10,
-        reply: json!({"settings":{"eyeComfortMode":"off","backlight":"99","energySaving":"max"},"isRunning":true}),
+        reply: json!({"settings":{"eyeComfortMode":"off","backlight":"99","energySaving":"max"},"isRunning":true,"connected":false}),
         bluetooth_active: false,
         refused: Vec::new(),
         refusal: Error::Rejected,
@@ -173,6 +177,15 @@ fn every_catalog_action_uses_its_tv_contract() {
             json!({"notifications":true}),
             json!(["bluetooth",["com.webos.notification/createToast",{"message":"Bluetooth: on"}]]),
         ),
+        (
+            "toggle_bluetooth_audio",
+            json!({"address":"F8:4E:17:E6:22:D2","notifications":true}),
+            json!([
+                ["com.webos.service.bluetooth2/a2dp/getStatus",{"address":"f8:4e:17:e6:22:d2"}],
+                ["com.webos.service.bluetooth2/a2dp/connect",{"address":"f8:4e:17:e6:22:d2"}],
+                ["com.webos.notification/createToast",{"message":"Bluetooth audio: connected"}]
+            ]),
+        ),
     ];
     let picture = [
         ("increase_oled_light", json!({}), json!({"backlight":100})),
@@ -238,6 +251,27 @@ fn every_catalog_action_uses_its_tv_contract() {
             );
         }
     }
+    let connected_tv = Mock {
+        major: 10,
+        reply: json!({"connected":true}),
+        bluetooth_active: true,
+        refused: Vec::new(),
+        refusal: Error::Rejected,
+        calls: Default::default(),
+    };
+    assert_eq!(
+        json!(connected_tv.run(
+            "toggle_bluetooth_audio",
+            json!({"address":"F8:4E:17:E6:22:D2","disconnect_output":"tv_speaker","notifications":true})
+        )),
+        json!([
+            ["com.webos.service.bluetooth2/a2dp/getStatus",{"address":"f8:4e:17:e6:22:d2"}],
+            119,
+            ["com.webos.service.bluetooth2/a2dp/disconnect",{"address":"f8:4e:17:e6:22:d2"}],
+            ["com.webos.service.audio/setSoundOutput",{"soundOutput":"tv_speaker"}],
+            ["com.webos.notification/createToast",{"message":"Bluetooth audio: disconnected"}]
+        ]),
+    );
 }
 
 fn energy_tv(current: &str, refused: &[&str], refusal: Error) -> Mock {
@@ -295,6 +329,31 @@ fn energy_cycle_stops_on_failures_other_than_refusal() {
         assert_eq!(result, Err(error));
         assert_eq!(attempts, [json!("off")], "{error:?}");
     }
+}
+
+#[test]
+fn bluetooth_audio_disconnect_falls_back_to_the_webos4_sound_output_api() {
+    let tv = Mock {
+        major: 4,
+        reply: json!({"connected":true}),
+        bluetooth_active: true,
+        refused: vec![json!("com.webos.service.audio/setSoundOutput")],
+        refusal: Error::Rejected,
+        calls: Default::default(),
+    };
+    assert_eq!(
+        json!(tv.run(
+            "toggle_bluetooth_audio",
+            json!({"address":"08:EF:3B:0D:AD:11","disconnect_output":"external_optical"})
+        )),
+        json!([
+            ["com.webos.service.bluetooth2/a2dp/getStatus",{"address":"08:ef:3b:0d:ad:11"}],
+            119,
+            ["com.webos.service.bluetooth2/a2dp/disconnect",{"address":"08:ef:3b:0d:ad:11"}],
+            ["com.webos.service.audio/setSoundOutput",{"soundOutput":"external_optical"}],
+            ["com.webos.service.apiadapter/audio/changeSoundOutput",{"output":"external_optical"}]
+        ]),
+    );
 }
 
 #[test]
