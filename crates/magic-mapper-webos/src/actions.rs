@@ -82,14 +82,28 @@ pub fn execute(tv: &impl Services, action: &Action) -> Result<()> {
             set(tv,json!({"backlight":value}))?;
             notify(format!("OLED Backlight: {value}"))
         }
-        "cycle_energy_mode"|"set_energy_mode"=>{
-            let mode=if let Some(mode)=v["mode"].as_str(){mode}else{
-                let current=picture(tv)?;
-                let mut modes=["max","med","min","off"];
-                if v["reverse_order"]==true {modes.reverse();}
-                modes[modes.iter().position(|&m|current["energySaving"]==m).map_or(0,|i|(i+1)%modes.len())]
-            };
+        "set_energy_mode"=>{
+            let mode=text("mode");
             set(tv,json!({"energySaving":mode}))?;
+            notify(format!("Energy mode: {mode}"))
+        }
+        "cycle_energy_mode"=>{
+            let current=picture(tv)?;
+            let mut modes=["max","med","min","off"];
+            if v["reverse_order"]==true {modes.reverse();}
+            let start=modes.iter().position(|&m|current["energySaving"]==m).map_or(0,|i|i+1);
+            // Some models refuse a mode (the LG HU70 projector refuses "off"). Skip refused
+            // modes so the cycle keeps moving, but stop on timeouts and other failures.
+            let mut mode=Err(Error::Rejected);
+            for candidate in (0..modes.len()).map(|i|modes[(start+i)%modes.len()]) {
+                if current["energySaving"]==candidate {continue;}
+                match set(tv,json!({"energySaving":candidate})) {
+                    Ok(())=>{mode=Ok(candidate);break;}
+                    Err(Error::Rejected)=>continue,
+                    Err(e)=>return Err(e),
+                }
+            }
+            let mode=mode?;
             notify(format!("Energy mode: {mode}"))
         }
         "toggle_eye_comfort"=>{
