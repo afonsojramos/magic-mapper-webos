@@ -247,10 +247,12 @@ fn every_catalog_action_uses_its_tv_contract() {
             );
         }
     }
-    let mut connected_tv = Mock {
+    let connected_tv = Mock {
         major: 10,
         reply: json!({"connected":true}),
         bluetooth_active: true,
+        refused: Vec::new(),
+        refusal: Error::Rejected,
         calls: Default::default(),
     };
     assert_eq!(
