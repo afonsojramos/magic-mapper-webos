@@ -16,6 +16,10 @@ struct Mock {
     major: u32,
     reply: Value,
     bluetooth_active: bool,
+    /// setSystemSettings payloads the fake TV refuses, as some models refuse an energy mode.
+    refused: Vec<Value>,
+    /// The error a refused payload returns.
+    refusal: Error,
     calls: RefCell<Vec<Value>>,
 }
 impl Mock {
@@ -33,7 +37,10 @@ impl Services for Mock {
         self.major
     }
     fn luna(&self, endpoint: &'static str, payload: Value) -> Result<Value> {
-        self.record(json!([endpoint, payload]));
+        self.record(json!([endpoint, payload.clone()]));
+        if endpoint.ends_with("setSystemSettings") && self.refused.contains(&payload["settings"]) {
+            return Err(self.refusal);
+        }
         Ok(self.reply.clone())
     }
     fn press(&self, key: u16) -> Result<()> {
@@ -73,6 +80,8 @@ fn service_calls_match_recorded_python_actions() {
             major: serde_json::from_value(scenario["major"].clone()).unwrap(),
             reply: scenario["reply"].clone(),
             bluetooth_active: scenario["bluetooth_active"].as_bool().unwrap(),
+            refused: Vec::new(),
+            refusal: Error::Rejected,
             calls: Default::default(),
         };
         versions.push(tv.major);
@@ -99,6 +108,8 @@ fn every_catalog_action_uses_its_tv_contract() {
         major: 10,
         reply: json!({"settings":{"eyeComfortMode":"off","backlight":"99","energySaving":"max"},"isRunning":true}),
         bluetooth_active: false,
+        refused: Vec::new(),
+        refusal: Error::Rejected,
         calls: Default::default(),
     };
     let cases = [
@@ -226,6 +237,63 @@ fn every_catalog_action_uses_its_tv_contract() {
                 &json!([endpoint,{(key):18882561,"device":"remoteControl","id":"magic_mapper","type":state}])
             );
         }
+    }
+}
+
+fn energy_tv(current: &str, refused: &[&str], refusal: Error) -> Mock {
+    Mock {
+        major: 4,
+        reply: json!({"settings":{"energySaving":current}}),
+        bluetooth_active: false,
+        refused: refused.iter().map(|m| json!({"energySaving":m})).collect(),
+        refusal,
+        calls: Default::default(),
+    }
+}
+
+fn energy_attempts(tv: &Mock, inputs: Value) -> (Result<()>, Vec<Value>) {
+    let action = Action::parse(&json!({"function":"cycle_energy_mode","inputs":inputs})).unwrap();
+    let result = execute(tv, &action);
+    let attempts = tv
+        .calls
+        .take()
+        .into_iter()
+        .filter(|call| call[0] == "com.webos.settingsservice/setSystemSettings")
+        .map(|call| call[1]["settings"]["energySaving"].clone())
+        .collect();
+    (result, attempts)
+}
+
+#[test]
+fn energy_cycle_skips_modes_the_tv_refuses() {
+    // The LG HU70 projector (webOS 4) refuses "off", which used to pin the cycle at "min".
+    let tv = energy_tv("min", &["off"], Error::Rejected);
+    let (result, attempts) = energy_attempts(&tv, json!({"notifications":true}));
+    assert_eq!(result, Ok(()));
+    assert_eq!(attempts, [json!("off"), json!("max")]);
+
+    let tv = energy_tv("med", &["min", "off"], Error::Rejected);
+    let (result, attempts) = energy_attempts(&tv, json!({"reverse_order":true}));
+    assert_eq!(result, Ok(()));
+    assert_eq!(attempts, [json!("max")]);
+}
+
+#[test]
+fn energy_cycle_reports_refusal_when_every_other_mode_is_refused() {
+    let tv = energy_tv("max", &["med", "min", "off"], Error::Rejected);
+    let (result, attempts) = energy_attempts(&tv, json!({}));
+    assert_eq!(result, Err(Error::Rejected));
+    // The current mode is never re-sent, so a refusal of every other mode stays visible.
+    assert_eq!(attempts, [json!("med"), json!("min"), json!("off")]);
+}
+
+#[test]
+fn energy_cycle_stops_on_failures_other_than_refusal() {
+    for error in [Error::Deadline, Error::Missing, Error::InvalidResponse] {
+        let tv = energy_tv("min", &["off"], error);
+        let (result, attempts) = energy_attempts(&tv, json!({}));
+        assert_eq!(result, Err(error));
+        assert_eq!(attempts, [json!("off")], "{error:?}");
     }
 }
 
