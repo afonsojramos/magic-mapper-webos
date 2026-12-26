@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.1](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-webos-v1.2.0...magic-mapper-webos-v1.2.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **webos:** route Bluetooth audio through LG Sound Out on connect ([#75](https://github.com/afonsojramos/magic-mapper-webos/issues/75)) ([5ca4717](https://github.com/afonsojramos/magic-mapper-webos/commit/5ca4717d7a438dd0560a602c8298f4c8ba010ae5))
+
 ## [1.2.0](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-webos-v1.1.1...magic-mapper-webos-v1.2.0) (2026-12-26)
 
 
