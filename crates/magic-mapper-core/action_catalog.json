@@ -402,7 +402,7 @@
     },
     {
       "id": "toggle_bluetooth_audio",
-      "category": "common",
+      "category": "automation",
       "title": "Toggle Bluetooth audio device",
       "summary": "Connect or disconnect a paired Bluetooth audio device by address and restore TV speakers on disconnect.",
       "editor": "fields",
@@ -412,7 +412,6 @@
           "label": "Device address",
           "type": "string",
           "required": true,
-          "default": "",
           "placeholder": "aa:bb:cc:dd:ee:ff"
         },
         {
