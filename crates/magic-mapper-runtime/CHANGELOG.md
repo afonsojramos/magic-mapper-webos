@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.5.0...magic-mapper-runtime-v1.5.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **runtime:** release descriptors inherited from the mapper's launcher ([#74](https://github.com/afonsojramos/magic-mapper-webos/issues/74)) ([45e892b](https://github.com/afonsojramos/magic-mapper-webos/commit/45e892ba576d811a26606a3a935f96e8260eb0a3))
+
 ## [1.5.0](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.4.0...magic-mapper-runtime-v1.5.0) (2026-12-21)
 
 

@@ -1,6 +1,6 @@
 [package]
 name = "magic-mapper-runtime"
-version = "1.5.0"
+version = "1.5.1"
 description = "Manage Magic Mapper on rooted LG webOS TVs from a launcher or controller"
 repository.workspace = true
 readme = "README.md"
