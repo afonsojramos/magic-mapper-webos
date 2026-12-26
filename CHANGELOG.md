@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.9.0](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.8.1...v2.9.0) (2026-12-26)
+
+
+### Features
+
+* add toggle_bluetooth_audio action for paired A2DP devices ([#66](https://github.com/afonsojramos/magic-mapper-webos/issues/66)) ([432be59](https://github.com/afonsojramos/magic-mapper-webos/commit/432be59fd3befde83364430284689b185e9b9fbc))
+
 ## [2.8.1](https://github.com/afonsojramos/magic-mapper-webos/compare/v2.8.0...v2.8.1) (2026-12-26)
 
 
