@@ -25,3 +25,24 @@ These workarounds were needed on the LG C3 (webOS 25):
 - **Boot investigations**: `/var/log` lives in RAM, so `/var/log/messages` and `bootd.log` cover
   only the current boot. Read them before the next reboot. Hook timings come from `/proc/<pid>/stat`
   start times (field 22, in 1/100 s).
+
+# Measuring timing
+
+Measure before you explain a delay, a slowdown or a performance claim. Time the real path on a TV:
+read `/proc/uptime` before and after each step (10 ms resolution), repeat at least five times, and
+report the range with the TV model and webOS version. Call a cause a guess until a measurement
+supports it.
+
+Expected on a webOS 4.4.3 TV, measured in December 2026:
+
+- One `luna-send` call takes 20–70 ms.
+- The Luna calls of one energy-cycle press add up to about 150 ms. Actions run when the button is
+  released, so time a press from the release.
+- Intentional waits come on top: 300 ms when the button also has a double-press mapping
+  (`DOUBLE_MS`), and holds count as long presses after 1 s (`LONG_MS`).
+
+Investigate when any of these holds:
+
+- A user reports lag they can notice.
+- A button action takes more than 500 ms from release, after you subtract the intentional waits.
+- A single Luna call takes more than 200 ms.
