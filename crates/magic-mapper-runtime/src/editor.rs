@@ -143,6 +143,11 @@ pub fn describe(mapping: &Value) -> String {
             v["increment"].as_i64().unwrap_or(10)
         ),
         "set_energy_mode" => format!("Energy saving · {}", label(text(&v["mode"]))),
+        "set_sound_output" => list(&action("set_sound_output")["inputs"][0]["options"])
+            .iter()
+            .find(|option| option["value"] == v["output"])
+            .map(|option| format!("Sound output · {}", text(&option["label"])))
+            .unwrap_or_else(|| "Set sound output".into()),
         "set_dynamic_tone_mapping" => format!("Dynamic Tone Mapping · {}", text(&v["value"])),
         "send_ir_command" => format!("IR · {}", text(&v["keycode"])),
         "luna_call" => list(&action("luna_call")["inputs"][0]["options"])
@@ -1558,6 +1563,14 @@ mod tests {
                 && !row.detail.is_empty()
         ));
         assert_eq!(m.status["config"]["red"]["inputs"]["media_type"], "video");
+    }
+
+    #[test]
+    fn sound_output_description_uses_the_option_label() {
+        assert_eq!(
+            describe(&json!({"function":"set_sound_output","inputs":{"output":"external_arc"}})),
+            "Sound output · HDMI ARC"
+        );
     }
 
     #[test]
