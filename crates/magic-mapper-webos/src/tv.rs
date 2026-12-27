@@ -117,9 +117,13 @@ pub fn luna_reply(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<Value> 
 #[derive(Default)]
 struct Trace {
     call: Option<LunaCall>,
+    /// Failed calls in order, so the one behind the final error can be found
+    /// when `call` kept an earlier failure.
+    failed: Vec<LunaCall>,
     bluetooth_failed: bool,
 }
 
+#[derive(Clone, Copy)]
 struct LunaCall {
     failure: Option<Error>,
     endpoint: &'static str,
@@ -183,12 +187,21 @@ impl Tv {
         };
         operation(&tv).map_err(|error| {
             let trace = trace.lock().unwrap();
-            if !trace.bluetooth_failed
-                && error != Error::Cancelled
-                && let Some(call) = &trace.call
-                && call.failure.unwrap_or(Error::InvalidResponse) == error
-            {
-                return call.describe(self.major, error);
+            if !trace.bluetooth_failed && error != Error::Cancelled {
+                let latest = trace
+                    .call
+                    .filter(|call| call.failure.unwrap_or(Error::InvalidResponse) == error);
+                let failed = || {
+                    trace
+                        .failed
+                        .iter()
+                        .rev()
+                        .find(|call| call.failure == Some(error))
+                        .copied()
+                };
+                if let Some(call) = latest.or_else(failed) {
+                    return call.describe(self.major, error);
+                }
             }
             error.to_string()
         })
@@ -234,17 +247,26 @@ impl Tv {
             let mut trace = trace.lock().unwrap();
             // The CEC action always releases the key, even after a failed press.
             // Its first error takes precedence over the release result.
+            let call = LunaCall {
+                failure: result.as_ref().err().copied(),
+                endpoint,
+                sizes,
+                code,
+            };
+            if call.failure.is_some() {
+                // An operation makes a handful of calls. Keep the newest failures
+                // if a runaway loop makes more.
+                if trace.failed.len() == 16 {
+                    trace.failed.remove(0);
+                }
+                trace.failed.push(call);
+            }
             if !trace
                 .call
                 .as_ref()
                 .is_some_and(|call| call.endpoint == endpoint && call.failure.is_some())
             {
-                trace.call = Some(LunaCall {
-                    failure: result.as_ref().err().copied(),
-                    endpoint,
-                    sizes,
-                    code,
-                });
+                trace.call = Some(call);
             }
         }
         result
@@ -624,6 +646,27 @@ fn diagnostics_are_scoped_and_exclude_service_text() {
         tv.diagnose::<()>(|_| Err(Error::Missing)),
         Err(Error::Missing.to_string())
     );
+}
+
+#[test]
+fn describe_the_failure_that_ended_the_operation() {
+    // Energy cycling skips a refused mode, then a later attempt can time out.
+    // The refusal is stored first, but the timeout is the reported error.
+    let tv = Tv::new(4, Default::default());
+    let refused = Ok(process::Output {
+        success: true,
+        stdout: br#"{"returnValue":false,"errorCode":-7}"#.to_vec(),
+        stderr: vec![],
+    });
+    let reason = tv
+        .diagnose(|t| {
+            let _ = t.finish_query("setSystemSettings", refused);
+            t.finish_query("setSystemSettings", Err(Error::Deadline))
+        })
+        .unwrap_err();
+    assert!(reason.starts_with(&Error::Deadline.to_string()), "{reason}");
+    assert!(reason.contains("setSystemSettings"), "{reason}");
+    assert!(!reason.contains("errorCode=-7"), "{reason}");
 }
 
 #[test]
