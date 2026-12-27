@@ -436,6 +436,35 @@
       ]
     },
     {
+      "id": "set_sound_output",
+      "category": "automation",
+      "title": "Set sound output",
+      "summary": "Switch TV audio output to speakers, optical, HDMI ARC, or headphones.",
+      "editor": "fields",
+      "inputs": [
+        {
+          "name": "output",
+          "label": "Sound output",
+          "type": "choice",
+          "required": true,
+          "default": "tv_speaker",
+          "options": [
+            { "value": "tv_speaker", "label": "TV speakers" },
+            { "value": "external_optical", "label": "Optical" },
+            { "value": "external_arc", "label": "HDMI ARC" },
+            { "value": "external_speaker", "label": "External speaker" },
+            { "value": "headphone", "label": "Wired headphones" }
+          ]
+        },
+        {
+          "name": "notifications",
+          "label": "Show confirmation",
+          "type": "boolean",
+          "default": true
+        }
+      ]
+    },
+    {
       "id": "play_media",
       "category": "common",
       "title": "Play media from a URL",

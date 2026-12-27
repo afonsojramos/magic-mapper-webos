@@ -20,7 +20,7 @@ fn every_button_can_be_a_source_and_target() {
 #[test]
 fn schemas_cover_catalog_and_reject_invalid_values() {
     let actions = catalog()["actions"].as_array().unwrap();
-    assert_eq!(actions.len(), 21);
+    assert_eq!(actions.len(), 22);
     for action in actions {
         let mut inputs = json!({});
         for field in action["inputs"].as_array().unwrap() {
@@ -61,6 +61,7 @@ fn schemas_cover_catalog_and_reject_invalid_values() {
         json!({"red":{"function":"launch_app","appId":null,"inputs":{"app_id":"a"}}}),
         json!({"red":{"function":"toggle_bluetooth_audio","inputs":{"address":"not-a-mac"}}}),
         json!({"red":{"function":"toggle_bluetooth_audio","inputs":{"address":"f8:4e:17:e6:22"}}}),
+        json!({"red":{"function":"set_sound_output","inputs":{"output":"unknown"}}}),
     ] {
         assert!(Config::parse(&bad).is_err());
     }
