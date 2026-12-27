@@ -190,6 +190,8 @@ Mappings support only these methods and fields. They cannot run shell commands.
 | `luna://com.webos.audio/volumeUp` | `{}` |
 | `luna://com.webos.audio/volumeDown` | `{}` |
 | `luna://com.webos.settingsservice/setSystemSettings` | `{"category":"picture","settings":{"backlight":50}}` (integer from 0 to 100) |
+| `luna://com.webos.notification/disable` | `{}` |
+| `luna://com.webos.notification/enable` | `{}` |
 
 This example sets volume to 20 on Red and plays a video on Green.
 
