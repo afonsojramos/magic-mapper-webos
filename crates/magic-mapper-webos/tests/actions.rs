@@ -272,6 +272,19 @@ fn every_catalog_action_uses_its_tv_contract() {
             ["com.webos.notification/createToast",{"message":"Bluetooth audio: disconnected"}]
         ]),
     );
+    for endpoint in [
+        "com.webos.notification/disable",
+        "com.webos.notification/enable",
+    ] {
+        assert_eq!(
+            json!(tv.run(
+                "luna_call",
+                json!({"endpoint": format!("luna://{endpoint}"), "payload": {}})
+            )),
+            json!([[endpoint, {}]]),
+            "{endpoint}"
+        );
+    }
 }
 
 fn energy_tv(current: &str, refused: &[&str], refusal: Error) -> Mock {

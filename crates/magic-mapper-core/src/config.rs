@@ -368,6 +368,12 @@ pub fn luna_endpoint(inputs: &Value) -> Result<&'static str, String> {
                 Err("Use a message of 1 to 512 bytes".into())
             }
         }
+        Some("luna://com.webos.notification/disable") if payload.is_empty() => {
+            Ok("com.webos.notification/disable")
+        }
+        Some("luna://com.webos.notification/enable") if payload.is_empty() => {
+            Ok("com.webos.notification/enable")
+        }
         Some("luna://com.webos.audio/setVolume") => {
             if payload.len() == 1
                 && inputs["payload"]["volume"]
