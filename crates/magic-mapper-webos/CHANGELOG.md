@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.2](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-webos-v1.2.1...magic-mapper-webos-v1.2.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **webos:** describe the Luna call behind the final error in debug output ([#81](https://github.com/afonsojramos/magic-mapper-webos/issues/81)) ([91e03bd](https://github.com/afonsojramos/magic-mapper-webos/commit/91e03bd88ac568d31dad6d51be6113f513c61151))
+
 ## [1.2.1](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-webos-v1.2.0...magic-mapper-webos-v1.2.1) (2026-12-26)
 
 
