@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.5.1...magic-mapper-runtime-v1.6.0) (2026-12-28)
+
+
+### Features
+
+* add set_sound_output action ([#86](https://github.com/afonsojramos/magic-mapper-webos/issues/86)) ([b4ddcce](https://github.com/afonsojramos/magic-mapper-webos/commit/b4ddcce42859b28db6344504044a67c4fbd2a87a))
+
 ## [1.5.1](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-runtime-v1.5.0...magic-mapper-runtime-v1.5.1) (2026-12-26)
 
 
