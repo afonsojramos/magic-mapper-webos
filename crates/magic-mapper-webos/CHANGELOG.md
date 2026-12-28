@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.0](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-webos-v1.2.2...magic-mapper-webos-v1.3.0) (2026-12-28)
+
+
+### Features
+
+* add set_sound_output action ([#86](https://github.com/afonsojramos/magic-mapper-webos/issues/86)) ([b4ddcce](https://github.com/afonsojramos/magic-mapper-webos/commit/b4ddcce42859b28db6344504044a67c4fbd2a87a))
+* **core:** add notification disable and enable to luna_call ([#85](https://github.com/afonsojramos/magic-mapper-webos/issues/85)) ([778a9bb](https://github.com/afonsojramos/magic-mapper-webos/commit/778a9bb5c6112e9d32e94e4d6dcf1c94d1a74686))
+
 ## [1.2.2](https://github.com/afonsojramos/magic-mapper-webos/compare/magic-mapper-webos-v1.2.1...magic-mapper-webos-v1.2.2) (2026-12-27)
 
 
