@@ -433,6 +433,45 @@ fn test_devices(name: &str) -> PathBuf {
 }
 
 #[test]
+fn unmapped_ir_energy_saving_keeps_both_edges_and_sync_reports() {
+    use crate::core::{Config, Effect, Engine};
+    let settings = Settings {
+        ir_input_enabled: true,
+        ..Default::default()
+    };
+    let mappings = serde_json::json!({
+        "back": {"long": {
+            "function": "launch_app",
+            "inputs": {"app_id": "com.ecklf.luma", "params": {"lumaSwitcher": true}}
+        }}
+    });
+    let mut engine = Engine::new(Config::parse(&mappings).unwrap(), settings);
+    let root = test_devices("ir-energy-saving");
+    let mut devices = Devices::at(&root, 11, settings.into(), |_| Ok(())).unwrap();
+    // The fixture verifies bytes sent to Builtin [1]. Only a TV can tell us
+    // whether that device advertises the same key as the infrared receiver.
+    let events = [key_event(897, 1), [0; 16], key_event(897, 0), [0; 16]];
+    for (i, bytes) in events.iter().copied().enumerate() {
+        let event = Event {
+            source: Source::Infrared,
+            bytes,
+        };
+        if let Some(key) = event.key() {
+            assert_eq!(
+                engine.key(key, event.value(), 1000 + i as u64 * 40, None),
+                Effect::Pass
+            );
+        }
+        devices.forward(event).unwrap();
+    }
+    assert_eq!(
+        fs::read(root.join("dev/input/event2")).unwrap(),
+        events.concat()
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn busy_or_missing_ir_recovers_without_releasing_bluetooth() {
     let root = test_devices("optional-ir");
     let inputs = Inputs {
