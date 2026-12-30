@@ -267,6 +267,16 @@ less than 100 ms apart counts once, even if two people pressed it.
 Check **Settings → View recent log** for key codes, input sources, and action results.
 After an update, choose **Stop mapper** then **Start mapper** to load the new version.
 
+If a button is logged as `unchanged` but does nothing, copy
+[`scripts/check-replay-key.sh`](scripts/check-replay-key.sh) to the TV and run
+`sh check-replay-key.sh 897` with the decimal key code from the log.
+This reads the keys advertised by the infrared receiver (`LGE RCU`) and the
+replay devices. On internal webOS 10 and newer, compare the receiver with
+`LGE M-RCU - Builtin [1]`. Older versions prefer `[2]` and fall back to `[1]`.
+If the mask word size is ambiguous, the script shows both interpretations.
+`yes` means the device advertises the key. It does not confirm that webOS
+handled the press.
+
 For more detail, open a root shell on the TV.
 
 ```sh
